@@ -16,7 +16,7 @@ from . import runtime
 
 _VALID_SUBGROUPS = frozenset(("0", "1", "2"))
 _GROUP_RE = re.compile(r'^[A-Za-zА-Яа-яЁё0-9/._\-]{1,64}$')
-_SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9\-]{0,80}[a-z0-9]$')
+_SLUG_RE = re.compile(r'^[a-z0-9](?:[a-z0-9\-]{0,80}[a-z0-9])?$')
 
 _FORBIDDEN_CHARS = str.maketrans({
     '/': '_', '\\': '_', ':': '_', '*': '_', '?': '_',

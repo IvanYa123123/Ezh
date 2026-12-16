@@ -115,26 +115,43 @@ def _resolve_schedule_file(group, subgroup):
 def schedule_health():
     """Быстрая проверка, что сайт расписания СевГУ вообще отвечает.
 
-    Нужна перед синхронизацией, чтобы не крутить лоадер 15 секунд и
-    сразу сказать пользователю «сайт недоступен».
+    Нужна перед синхронизацией и обновлением Pro-предметов, чтобы не
+    показывать «успешно обновлено», когда сайт лежит.
     """
-    group = (request.args.get("group") or "").strip()
-    params = {"v": "6.2", "section": 0, "week": 1}
-    if group:
-        params["group"] = group
     try:
-        # Тот же session, что и у синхронизации: браузерный User-Agent и
-        # retry-политика. Иначе health может ругаться на сайт, который
-        # для реального запроса расписания доступен.
-        resp = runtime.planner.session.get(
-            "https://schedule.sevsu.ru/api/schedule",
-            params=params,
-            timeout=6,
-        )
-        # 4xx — сайт жив, просто запрос неполный/группа не та.
-        return jsonify({"ok": resp.status_code < 500, "status": resp.status_code})
+        # Проверяем тот же API, который использует синхронизация. Корень
+        # сайта за DDoS-Guard может отдавать 502/HTML-челлендж, хотя API
+        # работает; из-за этого обновление ложно блокировалось.
+        last_status = None
+        for _attempt in range(2):
+            try:
+                resp = requests.get(
+                    "https://schedule.sevsu.ru/api/schedule",
+                    params={"v": "6.2", "section": 0, "week": 1},
+                    headers=runtime.planner.headers,
+                    timeout=5,
+                    verify=False,
+                )
+                last_status = resp.status_code
+                if resp.status_code < 500:
+                    return jsonify({
+                        "ok": True,
+                        "status": resp.status_code,
+                        "url": "https://schedule.sevsu.ru/",
+                    })
+            except requests.RequestException:
+                last_status = None
+        return jsonify({
+            "ok": False,
+            "status": last_status,
+            "url": "https://schedule.sevsu.ru/",
+        })
     except requests.RequestException as exc:
-        return jsonify({"ok": False, "error": type(exc).__name__})
+        return jsonify({
+            "ok": False,
+            "error": type(exc).__name__,
+            "url": "https://schedule.sevsu.ru/",
+        })
 
 
 @bp.route("/api/schedule_all")
@@ -167,15 +184,18 @@ def get_schedule_all():
 
         schedule = runtime.planner.get_semester_schedule(group, subgroup)
         if getattr(schedule, 'partial', False):
-            # Часть недель не загрузилась: показываем что есть, но не
-            # кэшируем неполный результат и повторим позже.
+            if not schedule:
+                mark_synced(sync_key, interval=300)
+                return jsonify({"error": "schedule unavailable", "partial": True}), 502
+            # Часть недель не загрузилась: сохраняем то, что есть, чтобы
+            # новая вкладка не увидела пустой календарь до повтора.
+            if not _schedule_cache(cache_file).write(schedule, ensure_ascii=False):
+                return jsonify({"error": "failed to save schedule"}), 500
             mark_synced(sync_key, interval=300)
             return jsonify(schedule)
-        if schedule:
-            _schedule_cache(cache_file).write(schedule, ensure_ascii=False)
-            mark_synced(sync_key)
-        else:
-            mark_synced(sync_key, interval=600)
+        if not _schedule_cache(cache_file).write(schedule, ensure_ascii=False):
+            return jsonify({"error": "failed to save schedule"}), 500
+        mark_synced(sync_key, interval=600) if not schedule else mark_synced(sync_key)
         return jsonify(schedule)
 
 
@@ -211,8 +231,17 @@ def sync_schedule():
         if getattr(schedule, 'partial', False):
             # Неполный ответ не должен затирать полный кэш; повтор
             # через 5 минут, а не после каждой загрузки страницы.
+            old_partial = _read_schedule_file(cache_file)
+            served = schedule
+            if schedule and not (old_partial and len(schedule) < len(old_partial)):
+                if not _schedule_cache(cache_file).write(schedule, ensure_ascii=False):
+                    return jsonify({"error": "failed to save schedule"}), 500
+            elif old_partial:
+                # Кэш полнее свежего частичного ответа — отдаём кэш,
+                # иначе UI показывал бы урезанное расписание.
+                served = old_partial
             mark_synced(sync_key, interval=300)
-            return jsonify(schedule)
+            return jsonify(served)
 
         if schedule:
             old_schedule = _read_schedule_file(cache_file)
@@ -236,6 +265,9 @@ def sync_schedule():
         else:
             # Пустой ответ при наличии кэша тоже надо троттлить, иначе
             # needs_sync() навсегда True и каждый заход снова в сеть.
+            # Записываем пустой кэш, чтобы старые пары не висели вечно.
+            if not _schedule_cache(cache_file).write([], ensure_ascii=False):
+                return jsonify({"error": "failed to save schedule"}), 500
             mark_synced(sync_key, interval=600)
 
         return jsonify(schedule)
@@ -531,6 +563,37 @@ def manage_subjects():
             return jsonify({"error": "subject too long"}), 400
 
         link = str(data.get('link', '') or '').strip()
+        # Частичное обновление: поля, которых нет в запросе, сохраняем
+        # из существующей строки, иначе INSERT OR REPLACE затирал их.
+        existing = conn.execute(
+            "SELECT custom_name, link, teacher, location "
+            "FROM subject_settings WHERE subject=?",
+            (subject,),
+        ).fetchone()
+        if 'custom_name' in data:
+            custom_name = data.get('custom_name')
+        elif existing:
+            custom_name = existing['custom_name']
+        else:
+            custom_name = ''
+        if 'link' in data:
+            link_value = link
+        elif existing:
+            link_value = existing['link']
+        else:
+            link_value = ''
+        if 'teacher' in data:
+            teacher_value = data.get('teacher')
+        elif existing:
+            teacher_value = existing['teacher']
+        else:
+            teacher_value = ''
+        if 'location' in data:
+            location_value = data.get('location')
+        elif existing:
+            location_value = existing['location']
+        else:
+            location_value = ''
         # Ссылка попадает в href без HTML-экранирования на клиенте,
         # поэтому кавычки и управляющие символы недопустимы.
         if link and (
@@ -543,10 +606,10 @@ def manage_subjects():
             "INSERT OR REPLACE INTO subject_settings "
             "(subject, custom_name, link, teacher, location) VALUES (?, ?, ?, ?, ?)",
             (subject,
-             _clean_field(data.get('custom_name')),
-             link[:2000],
-             _clean_field(data.get('teacher')),
-             _clean_field(data.get('location')))
+             _clean_field(custom_name),
+             str(link_value or '')[:2000],
+             _clean_field(teacher_value),
+             _clean_field(location_value))
         )
         conn.commit()
         return jsonify({"success": True})

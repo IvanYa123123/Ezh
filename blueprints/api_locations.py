@@ -88,18 +88,29 @@ def _read_json(path):
         return None
 
 
+def _semester_monday(today=None):
+    today = today or date.today()
+    monday = today - timedelta(days=today.weekday())
+    # Учебный год начинается с понедельника недели, содержащей 1 сентября.
+    # Для дат в августе этот понедельник может быть в конце августа,
+    # поэтому выбираем последний старт, который уже наступил.
+    for year in (monday.year, monday.year - 1):
+        sep1 = date(year, 9, 1)
+        start = sep1 - timedelta(days=sep1.weekday())
+        if start <= monday:
+            return start
+    return date(monday.year - 1, 9, 1)
+
+
 def academic_week(today=None):
     today = today or date.today()
-    start_year = today.year if today.month >= 9 else today.year - 1
-    start = date(start_year, 9, 1)
-    week = (today - start).days // 7 + 1
+    monday = today - timedelta(days=today.weekday())
+    week = (monday - _semester_monday(today)).days // 7 + 1
     return max(1, min(52, week))
 
 
-def _week_bounds(week):
-    today = date.today()
-    start_year = today.year if today.month >= 9 else today.year - 1
-    start = date(start_year, 9, 1) + timedelta(days=(week - 1) * 7)
+def _week_bounds(week, today=None):
+    start = _semester_monday(today) + timedelta(days=(week - 1) * 7)
     return start.isoformat(), (start + timedelta(days=6)).isoformat()
 
 
@@ -186,7 +197,7 @@ def _parse_room_payload(payload, week):
         try:
             type_raw = int(type_raw)
         except (TypeError, ValueError):
-            pass
+            type_raw = None
         pair = {
             "n": n,
             "time": f"{start}–{end}" if start else "",
@@ -226,7 +237,7 @@ def _fetch_room(slug, week):
         payload = r.json()
     finally:
         s.close()
-    if not isinstance(payload, dict) or not payload.get("ok", True):
+    if not isinstance(payload, dict) or not isinstance(payload.get("schedule"), list):
         raise ValueError("bad room schedule response")
     return payload
 

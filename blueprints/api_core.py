@@ -46,7 +46,7 @@ def get_groups():
     # группа автокомплита просто останется пустой.
     try:
         params = {"v": "6.2", "section": "0"}
-        r = runtime.planner.session.get(runtime.planner.groups_api, params=params, timeout=5)
+        r = runtime.planner._session_for_thread().get(runtime.planner.groups_api, params=params, timeout=5)
         if r.status_code == 200:
             try:
                 resp = jsonify(r.json())

@@ -145,8 +145,11 @@ def _fetch_html(url):
     # rp5.ru отдаёт цепочку сертификатов, которой нет в certifi: с проверкой
     # TLS запрос висит до таймаута. Данные публичные и read-only, поэтому
     # проверку отключаем, иначе прогноз не обновляется.
-    resp = requests.get(url, headers=_HEADERS, timeout=20, verify=False)
+    resp = requests.get(url, headers=_HEADERS, timeout=20, verify=False, allow_redirects=True)
     resp.raise_for_status()
+    final_host = (urlsplit(resp.url).hostname or "").lower()
+    if final_host not in ("rp5.ru", "www.rp5.ru"):
+        raise ValueError("weather redirect to unexpected host")
     resp.encoding = "utf-8"
     return resp.text
 
@@ -316,7 +319,11 @@ def get_weather():
 
     force = request.args.get("force") == "1"
     cached = _read_cache(path)
-    age = time.time() - float((cached or {}).get("updated") or 0)
+    try:
+        cached_updated = float((cached or {}).get("updated") or 0)
+    except (TypeError, ValueError):
+        cached_updated = 0.0
+    age = time.time() - cached_updated
 
     if not force and cached:
         return jsonify({**cached, "stale": age >= CACHE_TTL})

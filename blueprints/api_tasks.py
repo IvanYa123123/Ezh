@@ -1,6 +1,7 @@
 """Задачи и глобальный поиск."""
 import json
 import os
+import sqlite3
 
 from flask import Blueprint, jsonify, request
 
@@ -141,12 +142,17 @@ def task_date_counts():
     conn = get_db()
     cursor = conn.execute(
         "SELECT date, COUNT(*) AS cnt, "
-        "       MAX(CASE status WHEN 'red' THEN 3 WHEN 'orange' THEN 2 ELSE 1 END) AS sev "
+        "       MAX(CASE status "
+        "                WHEN 'red' THEN 3 "
+        "                WHEN 'orange' THEN 2 "
+        "                WHEN 'green' THEN 1 "
+        "                WHEN 'completed' THEN -1 "
+        "                ELSE 0 END) AS sev "
         "FROM tasks GROUP BY date ORDER BY date"
     )
     counts = {}
     severity = {}
-    names = {3: 'red', 2: 'orange', 1: 'green'}
+    names = {3: 'red', 2: 'orange', 1: 'green', -1: 'completed'}
     for row in cursor.fetchall():
         counts[row["date"]] = row["cnt"]
         severity[row["date"]] = names.get(row["sev"], 'green')
@@ -259,12 +265,27 @@ def search_all():
             if len(events) >= _SEARCH_RESULT_LIMIT:
                 break
 
+    # Пользовательские названия предметов: ищем пары по исходному названию,
+    # если запрос совпал с переименованным предметом.
+    custom_subject_lessons = set()
+    try:
+        for r in conn.execute("SELECT subject, custom_name FROM subject_settings"):
+            custom_name = (r["custom_name"] or "").strip()
+            if not custom_name or q_lower not in custom_name.lower():
+                continue
+            base = (r["subject"] or "").split(" (")[0].strip()
+            if base:
+                custom_subject_lessons.add(base)
+    except sqlite3.Error:
+        pass
+
     # Пары, преподаватели и аудитории из локальных кэшей расписаний.
     lessons = []
     teachers = []
     rooms = []
     seen_lessons = set()
     seen_teachers = set()
+    seen_teacher_names = set()
     seen_rooms = set()
 
     for item in _load_schedule_items():
@@ -274,7 +295,8 @@ def search_all():
         type_name = str(item.get('type_name') or '')
         date = str(item.get('date') or '')
 
-        if q_lower in ' '.join([lesson, type_name, teacher, location]).lower():
+        if (q_lower in ' '.join([lesson, type_name, teacher, location]).lower()
+                or lesson in custom_subject_lessons):
             key = (date, lesson, item.get('time_range'), location, item.get('subgroup'))
             if key not in seen_lessons and len(lessons) < 12:
                 seen_lessons.add(key)
@@ -290,8 +312,13 @@ def search_all():
 
         if teacher and q_lower in teacher.lower():
             slug = str(item.get('teacher_slug') or '')
-            if teacher not in seen_teachers and len(teachers) < 8:
-                seen_teachers.add(teacher)
+            name_key = teacher.strip().lower()
+            if (name_key not in seen_teacher_names
+                    and (not slug or slug not in seen_teachers)
+                    and len(teachers) < 8):
+                seen_teacher_names.add(name_key)
+                if slug:
+                    seen_teachers.add(slug)
                 teachers.append({"name": teacher, "slug": slug})
 
         if location and q_lower in location.lower():
@@ -314,8 +341,11 @@ def search_all():
                     continue
                 name = str(t.get('name') or '')
                 slug = str(t.get('slug') or '')
-                if name and slug and q_lower in name.lower() and slug not in seen_teachers:
+                if (name and slug and q_lower in name.lower()
+                        and slug not in seen_teachers
+                        and name.strip().lower() not in seen_teacher_names):
                     seen_teachers.add(slug)
+                    seen_teacher_names.add(name.strip().lower())
                     teachers.append({"name": name, "slug": slug})
                     if len(teachers) >= 8:
                         break
