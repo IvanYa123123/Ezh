@@ -1,5 +1,5 @@
-# -*- mode: python ; coding: utf-8 -*-
-# EzhPortable.spec — одиночный Ezh.exe (onefile)
+﻿# -*- mode: python ; coding: utf-8 -*-
+# EzhPortable.spec вЂ” РѕРґРёРЅРѕС‡РЅС‹Р№ Ezh.exe (onefile)
 
 from PyInstaller.utils.hooks import collect_all
 
@@ -61,3 +61,7 @@ exe = EXE(
     entitlements_file=None,
     icon='icon.ico',
 )
+
+
+
+

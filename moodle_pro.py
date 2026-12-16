@@ -6,11 +6,15 @@ import time
 import random
 import threading
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from html import unescape
+from urllib.parse import urljoin
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from flask import Blueprint, request, jsonify
+
+from blueprints.extensions import limiter
 
 try:
     from bs4 import BeautifulSoup
@@ -175,11 +179,12 @@ def _random_sleep():
 # ============================================================
 
 _STATUS_RULES = (
-    (re.compile(r'не\s+сдано|not\s+submitted', re.IGNORECASE), 'Не сдано'),
+    (re.compile(r'не\s+сдано|не\s+отправлен|не\s+прикреплен|неудовлетворительно|не\s+зачтено|not\s+submitted|not\s+attached', re.IGNORECASE), 'Не сдано'),
+    (re.compile(r'не\s+оценен|not\s+graded|ungraded', re.IGNORECASE), 'На проверке'),
     (re.compile(r'прикреплен|attached', re.IGNORECASE), 'Прикреплено'),
-    (re.compile(r'на\s+проверк|отправлен|submitted\s+for\s+grading', re.IGNORECASE), 'На проверке'),
+    (re.compile(r'на\s+проверк|отправлен\s+на\s+проверку|submitted\s+for\s+grading', re.IGNORECASE), 'На проверке'),
     (re.compile(r'черновик|draft', re.IGNORECASE), 'Черновик'),
-    (re.compile(r'\bсдано\b|оценено|graded|complete', re.IGNORECASE), 'Сдано'),
+    (re.compile(r'\bсдано\b|\bоценено\b|\bgraded\b|\bcomplete\b|зачтено|зачёт|отлично|хорошо|удовлетворительно', re.IGNORECASE), 'Сдано'),
 )
 
 
@@ -207,6 +212,327 @@ def _normalize_stats_data(data):
 
 
 
+def _merge_partial_courses(result, cached_data):
+    """Оставляет в кэше курсы, которые не удалось перепарсить при частичном сбое."""
+    if not isinstance(cached_data, dict):
+        return result
+    base = cached_data.get('data', [])
+    if not isinstance(base, list):
+        return result
+    by_id = {str(c.get('id')): c for c in result if isinstance(c, dict)}
+    merged = []
+    seen = set()
+    for c in base:
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get('id'))
+        if cid in by_id:
+            merged.append(by_id[cid])
+            seen.add(cid)
+        else:
+            merged.append(c)
+    for c in result:
+        cid = str(c.get('id'))
+        if cid not in seen:
+            merged.append(c)
+    return merged
+
+
+def _course_timestamp_map(items, fresh_ids, fresh_ts, old_map, old_ts):
+    """Время обновления по каждому курсу: один предмет не освежает остальные."""
+    old_map = old_map if isinstance(old_map, dict) else {}
+
+    def old_for(course_id):
+        try:
+            return float(old_map.get(str(course_id)))
+        except (TypeError, ValueError):
+            return old_ts
+
+    return {
+        str(c.get('id')): (fresh_ts if str(c.get('id')) in fresh_ids else old_for(c.get('id')))
+        for c in items
+        if isinstance(c, dict) and c.get('id') is not None
+    }
+
+
+
+def _is_login_url(url):
+    """Moodle уводит на SSO или на свою страницу входа при истёкшей сессии."""
+    u = (url or '').lower()
+    return 'auth.sevsu.ru' in u or 'login/index.php' in u
+
+
+def _session_is_authenticated(session):
+    """True — сессия жива, False — истекла, None — сеть недоступна."""
+    try:
+        resp = session.get(f"{MOODLE_URL}/my/", timeout=10)
+        return not _is_login_url(resp.url)
+    except Exception as e:
+        _log_error("attendance: auth probe failed", exc=e)
+        return None
+
+
+def _latest_course_timestamp(course_ts, fallback):
+    """Верхний timestamp — время последнего обновления любых данных."""
+    return max(course_ts.values()) if course_ts else fallback
+
+
+def _cached_timestamp(cached_data):
+    """Дата кэша для UI: самый свежий курс, а не самый старый."""
+    if not isinstance(cached_data, dict):
+        return 0
+    try:
+        ts = float(cached_data.get("timestamp", 0) or 0)
+    except (TypeError, ValueError):
+        ts = 0
+    course_ts = cached_data.get("course_timestamps")
+    if isinstance(course_ts, dict):
+        ts = _latest_course_timestamp(course_ts, ts)
+    return ts
+
+
+def _now_moscow():
+    """Текущее время по Москве без зависимости от часового пояса ОС."""
+    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=3)
+
+
+def _parse_hhmm(value):
+    """«08:30» / «8:30» → минуты от полуночи, иначе None."""
+    m = re.match(r'^\s*(\d{1,2}):(\d{2})', str(value or ''))
+    if not m:
+        return None
+    hours, minutes = int(m.group(1)), int(m.group(2))
+    if hours > 23 or minutes > 59:
+        return None
+    return hours * 60 + minutes
+
+
+def _attendance_url_ok(url):
+    return bool(re.match(r'^https://do\.sevsu\.ru/mod/attendance/view\.php\?id=\d+$', str(url or '')))
+
+
+def _normalize_key(value):
+    return re.sub(r'[^a-zа-я0-9]+', '', str(value or '').lower().replace('ё', 'е'))
+
+
+def _course_matches_subject(course_key, subject_key):
+    """Достаточно ли похожи название курса Moodle и предмет из расписания."""
+    course_key = _normalize_key(course_key)
+    subject_key = _normalize_key(subject_key)
+    if not course_key or not subject_key:
+        return False
+    if subject_key in course_key or course_key in subject_key:
+        return True
+    if len(subject_key) >= 12 and len(course_key) >= 12:
+        return subject_key[:12] == course_key[:12]
+    return False
+
+
+def _attendance_session_start(html, now=None):
+    """Начало сегодняшней сессии (минуты) по таблице посещаемости.
+
+    Moodle показывает строки вида «5.12.26 (Sat) | 14 - 15:30».
+    Возвращает None, если сегодняшней сессии на странице нет: значит,
+    отмечать нечего, даже если ссылка почему-то осталась.
+    """
+    now = now or _now_moscow()
+    now_minutes = now.hour * 60 + now.minute
+    starts = []
+    for row in re.findall(r'<tr\b.*?</tr>', html or '', re.IGNORECASE | re.DOTALL):
+        text = unescape(re.sub(r'<[^>]+>', ' ', row))
+        date_match = re.search(r'\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})\b', text)
+        if not date_match:
+            continue
+        day, month, year = (int(date_match.group(i)) for i in range(1, 4))
+        if year < 100:
+            year += 2000
+        if (day, month, year) != (now.day, now.month, now.year):
+            continue
+        time_match = re.search(
+            r'\b(\d{1,2})(?::(\d{2}))?\s*[-–]\s*(\d{1,2}):(\d{2})',
+            text,
+        )
+        if time_match:
+            starts.append(int(time_match.group(1)) * 60 + int(time_match.group(2) or 0))
+    # В день может быть несколько пар. Берём ближайшую уже начавшуюся:
+    # в 15:45 это пара 15:40, а не первая пара дня.
+    suitable = [start for start in starts if start <= now_minutes]
+    return max(suitable) if suitable else None
+
+
+def _find_attendance_mark_link(html):
+    """Ссылка на форму самоотметки на странице посещаемости."""
+    if _HAS_BS4:
+        try:
+            soup = BeautifulSoup(html, 'lxml')
+            for a in soup.find_all('a', href=True):
+                href = a['href']
+                if 'attendance.php' in href and re.search(r'[?&]sessid=\d+', href):
+                    return unescape(href)
+        except Exception:
+            pass
+    for m in re.finditer(r'<a[^>]+href="([^"]+)"', html, re.IGNORECASE):
+        href = unescape(m.group(1))
+        if 'attendance.php' in href and re.search(r'[?&]sessid=\d+', href):
+            return href
+    return ''
+
+
+def _input_attr(tag, name):
+    m = re.search(r'\b' + re.escape(name) + r'="([^"]*)"', tag, re.IGNORECASE)
+    return unescape(m.group(1)) if m else ''
+
+
+def _parse_attendance_form(html):
+    """Достаёт поля формы «Присутствовал/Опоздал/Не был» со страницы attendance.php."""
+    if _HAS_BS4:
+        try:
+            soup = BeautifulSoup(html, 'lxml')
+            form = None
+            for f in soup.find_all('form'):
+                if 'attendance.php' in (f.get('action') or ''):
+                    form = f
+                    break
+            if form is None:
+                return None
+            action = form.get('action') or '/mod/attendance/attendance.php'
+            sessid = form.find('input', {'name': 'sessid'})
+            sesskey = form.find('input', {'name': 'sesskey'})
+            status_id = ''
+            for inp in form.find_all('input', {'type': 'radio'}):
+                if inp.get('name') != 'status':
+                    continue
+                label = inp.find_parent('label')
+                if label is None and inp.get('id'):
+                    label = form.find('label', {'for': inp.get('id')})
+                text = label.get_text(' ', strip=True) if label else ''
+                if not text:
+                    sibling = inp.find_next_sibling(string=True)
+                    text = str(sibling or '')
+                if 'присутств' in text.lower():
+                    status_id = inp.get('value') or ''
+                    break
+            submit = form.find(['input', 'button'], {'type': 'submit'})
+            return {
+                'action': urljoin(MOODLE_URL + '/', action),
+                'sessid': (sessid.get('value') or '') if sessid else '',
+                'sesskey': (sesskey.get('value') or '') if sesskey else '',
+                'status_id': status_id,
+                'submit_name': (submit.get('name') or '') if submit else '',
+                'submit_value': (submit.get('value') or '') if submit else '',
+            }
+        except Exception:
+            pass
+
+    form_match = None
+    for candidate in re.finditer(r'<form\b[^>]*>(.*?)</form>', html, re.IGNORECASE | re.DOTALL):
+        body = candidate.group(1)
+        if re.search(r'name="sessid"', body, re.IGNORECASE) and \
+                re.search(r'name="status"', body, re.IGNORECASE):
+            form_match = candidate
+            break
+    if not form_match:
+        return None
+    form_html = form_match.group(1)
+    action_match = re.search(r'\baction="([^"]*)"', form_match.group(0), re.IGNORECASE)
+    action = unescape(action_match.group(1)) if action_match else ''
+    sessid = re.search(r'<input[^>]+name="sessid"[^>]*>', form_html, re.IGNORECASE)
+    sesskey = re.search(r'<input[^>]+name="sesskey"[^>]*>', form_html, re.IGNORECASE)
+
+    # Moodle рисует радио как <input id="id_status_7"><label for="id_status_7">,
+    # а не вложенным в label, поэтому ищем текст по id.
+    label_texts = {}
+    for lm in re.finditer(r'<label[^>]*for="([^"]+)"[^>]*>(.*?)</label>',
+                          form_html, re.IGNORECASE | re.DOTALL):
+        label_texts[lm.group(1)] = _clean_html(lm.group(2))
+
+    status_id = ''
+    for radio in re.finditer(r'<input[^>]+type="radio"[^>]*>', form_html, re.IGNORECASE):
+        tag = radio.group(0)
+        if _input_attr(tag, 'name') != 'status':
+            continue
+        radio_id = _input_attr(tag, 'id')
+        text = label_texts.get(radio_id, '')
+        if not text:
+            # Запасной вариант: label, внутри которого лежит этот input
+            # (текст может быть и до, и после самого input).
+            before = form_html[:radio.start()]
+            opens = list(re.finditer(r'<label[^>]*>', before, re.IGNORECASE))
+            if opens:
+                last_open = opens[-1]
+                tail = before[last_open.end():]
+                if not re.search(r'</label>', tail, re.IGNORECASE):
+                    close = form_html.lower().find('</label>', radio.end())
+                    if close != -1:
+                        text = _clean_html(form_html[last_open.end():close])
+        if 'присутств' in text.lower():
+            status_id = _input_attr(tag, 'value')
+            break
+
+    submit = re.search(r'<(?:input|button)\b[^>]*type="submit"[^>]*>',
+                       form_html, re.IGNORECASE)
+    return {
+        'action': urljoin(MOODLE_URL + '/', action or '/mod/attendance/attendance.php'),
+        'sessid': _input_attr(sessid.group(0), 'value') if sessid else '',
+        'sesskey': _input_attr(sesskey.group(0), 'value') if sesskey else '',
+        'status_id': status_id,
+        'submit_name': _input_attr(submit.group(0), 'name') if submit else '',
+        'submit_value': _input_attr(submit.group(0), 'value') if submit else '',
+    }
+
+
+def _mark_attendance(session, attendance_url, enforce_window=False, now=None):
+    """Ставит «Присутствовал» теми же полями, что и форма Moodle.
+
+    enforce_window=True — отметить можно только в первые 15 минут
+    сегодняшней сессии; начало берём со страницы Moodle, а не от клиента.
+    """
+    try:
+        view = session.get(attendance_url, timeout=15)
+        view.encoding = 'utf-8'
+        if _is_login_url(view.url):
+            return {'status': 'auth'}
+        if enforce_window:
+            now = now or _now_moscow()
+            start = _attendance_session_start(view.text, now)
+            if start is None:
+                return {'status': 'no_session'}
+            minutes = now.hour * 60 + now.minute
+            if minutes < start or minutes > start + 15:
+                return {'status': 'outside_window'}
+        link = _find_attendance_mark_link(view.text)
+        if not link:
+            return {'status': 'no_open'}
+        form_url = urljoin(attendance_url, link)
+        form_page = session.get(form_url, timeout=15)
+        form_page.encoding = 'utf-8'
+        if _is_login_url(form_page.url):
+            return {'status': 'auth'}
+        form = _parse_attendance_form(form_page.text)
+        if not form or not form.get('sessid') or not form.get('status_id'):
+            return {'status': 'unavailable'}
+        payload = {
+            'sessid': form['sessid'],
+            'sesskey': form['sesskey'],
+            'status': form['status_id'],
+        }
+        if form.get('submit_name'):
+            payload[form['submit_name']] = form.get('submit_value') or '1'
+        result = session.post(form['action'], data=payload, timeout=15, allow_redirects=True)
+        result.encoding = 'utf-8'
+        if _is_login_url(result.url):
+            return {'status': 'auth'}
+        text = result.text or ''
+        if 'attendance_already_submitted' in text:
+            return {'status': 'already'}
+        if 'attendance.php' in (result.url or ''):
+            return {'status': 'failed'}
+        return {'status': 'marked'}
+    except Exception as e:
+        _log_error("attendance: mark failed", exc=e)
+        return {'status': 'error'}
+
+
 def _status_from_text(text: str) -> str:
     """Возвращает статус по тексту ячейки ('' если не распознан)."""
     for pattern, status in _STATUS_RULES:
@@ -228,8 +554,22 @@ def _cell_grade(cell: str):
         return "—", None
     if '%' in clean or re.search(r'вес|weight', clean, re.IGNORECASE):
         return "—", None
-    m = re.fullmatch(r'\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*(\d+(?:[.,]\d+)?))?\s*', clean)
+    m = re.fullmatch(r'\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*(\d+(?:[.,]\d+)?))?\s*(?:\(.*\))?\s*', clean)
     if not m:
+        # Текстовые оценки: «Зачтено», «Отлично», «Хорошо», …
+        low = clean.lower()
+        words = (
+            ('неудовлетворительно', 'Неудовлетворительно', 2.0),
+            ('удовлетворительно', 'Удовлетворительно', 3.0),
+            ('отлично', 'Отлично', 5.0),
+            ('хорошо', 'Хорошо', 4.0),
+            ('зачёт', 'Зачтено', None),
+            ('зачет', 'Зачтено', None),
+            ('зачтено', 'Зачтено', None),
+        )
+        for needle, text, num in words:
+            if needle in low:
+                return text, num
         return "—", None
     num = m.group(1).replace(',', '.')
     grade_text = clean.replace(',', '.')
@@ -299,12 +639,18 @@ def _parse_gradebook_bs4(html: str) -> dict:
             if status_idx is not None and status_idx < len(cells):
                 status = _status_from_text(cells[status_idx])
             if not status:
-                for c in cells:
+                # Первая ячейка — название работы (в нём бывает «(не сдано)»),
+                # ячейку оценки тоже не считаем статусом.
+                for idx, c in enumerate(cells):
+                    if idx == 0 or idx == grade_idx:
+                        continue
+                    if grade_text != "—" and c == grade_text:
+                        continue
                     status = _status_from_text(c)
                     if status:
                         break
             if not status:
-                status = 'Сдано' if grade_num is not None else 'Не сдано'
+                status = 'Сдано' if (grade_num is not None or grade_text != "—") else 'Не сдано'
             status = _normalize_grade_status(status, grade_text, grade_num)
 
             result[aid] = {
@@ -341,12 +687,16 @@ def _parse_gradebook_regex(html: str) -> dict:
                 break
 
         status = ''
-        for c in cells:
+        for idx, c in enumerate(cells):
+            if idx == 0:
+                continue
+            if grade_text != "—" and c == grade_text:
+                continue
             status = _status_from_text(c)
             if status:
                 break
         if not status:
-            status = 'Сдано' if grade_num is not None else 'Не сдано'
+            status = 'Сдано' if (grade_num is not None or grade_text != "—") else 'Не сдано'
         status = _normalize_grade_status(status, grade_text, grade_num)
 
         result[aid] = {
@@ -468,10 +818,103 @@ def cancel_moodle_scrape():
     _cancel_scrape = True
     return jsonify({"success": True})
 
+@moodle_bp.route('/api/moodle/attendance/auto', methods=['POST'])
+@limiter.limit("30 per minute")
+def auto_mark_attendance():
+    """Автоотметка «Присутствовал» с началом пары.
+
+    Сканирует активности из кэша и отправляет ту же форму самоотметки,
+    что и студент в Moodle. Доступность кнопки и статусов определяет
+    сам Moodle — обходить его ограничения мы не пытаемся.
+    """
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "Некорректный запрос", "status": "bad_request"}), 400
+    if not os.path.exists(COOKIES_FILE):
+        return jsonify({"error": "Нужно войти в Pro-режим", "status": "auth"}), 401
+
+    session = _get_session()
+    try:
+        auth_state = _session_is_authenticated(session)
+        if auth_state is False:
+            _clear_cookies_file()
+            return jsonify({"error": "Сессия Moodle истекла — войдите заново",
+                            "status": "auth"}), 401
+        if auth_state is None:
+            return jsonify({"error": "Нет связи с Moodle", "status": "network"}), 503
+
+        urls = []
+        seen_urls = set()
+        subject_key = _normalize_key(data.get('subject'))
+        if not subject_key:
+            return jsonify({"error": "Нужен предмет", "status": "bad_request"}), 400
+        try:
+            if os.path.exists(CACHE_FILE):
+                with open(CACHE_FILE, 'r', encoding='utf-8') as f:
+                    cache = json.load(f)
+                for course in cache.get('data', []) or []:
+                    if not isinstance(course, dict):
+                        continue
+                    course_name = str(course.get('name') or '')
+                    course_key = _normalize_key(course_name)
+                    for att in (course.get('attendance') or []):
+                        url = att.get('url') if isinstance(att, dict) else ''
+                        if _attendance_url_ok(url) and url not in seen_urls:
+                            seen_urls.add(url)
+                            urls.append((url, course_key))
+        except Exception as e:
+            _log_error("attendance: failed to read cache", exc=e)
+
+        if not urls:
+            return jsonify({"status": "no_attendance"})
+
+        # Отмечаем только курс, соответствующий текущему предмету.
+        # Сканировать чужие курсы нельзя: у них может быть открыта
+        # своя сессия, и тогда отметка уйдёт не туда.
+        if subject_key:
+            urls = [
+                pair for pair in urls
+                if _course_matches_subject(pair[1], subject_key)
+            ]
+            if not urls:
+                return jsonify({"status": "no_open"})
+
+        deadline = time.monotonic() + 20
+        saw_unavailable = False
+        now = _now_moscow()
+        for url, _ in urls[:30]:
+            if time.monotonic() > deadline:
+                break
+            result = _mark_attendance(
+                session, url, enforce_window=True, now=now,
+            )
+            status = result.get('status')
+            if status == 'auth':
+                _clear_cookies_file()
+                return jsonify({"error": "Сессия Moodle истекла — войдите заново",
+                                "status": "auth"}), 401
+            if status in ('marked', 'already'):
+                return jsonify({"status": status})
+            if status == 'outside_window':
+                # У одного предмета может быть несколько активностей
+                # посещаемости; проверяем следующую, а не сдаёмся сразу.
+                saw_unavailable = True
+                continue
+            if status in ('unavailable', 'no_session'):
+                saw_unavailable = True
+        if saw_unavailable:
+            return jsonify({"status": "unavailable"})
+        return jsonify({"status": "no_open"})
+    finally:
+        session.close()
+
 @moodle_bp.route('/api/moodle/stats', methods=['GET'])
 def get_stats():
     global _cancel_scrape
     force = request.args.get('force') == '1'
+    only_course_id = (request.args.get('course_id') or '').strip()
+    if only_course_id and not only_course_id.isdigit():
+        return jsonify({"error": "Некорректный курс"}), 400
 
     cached_data = None
     if os.path.exists(CACHE_FILE):
@@ -481,19 +924,20 @@ def get_stats():
         except Exception as e:
             _log_error("failed to read stats cache", exc=e)
 
-    def _cached_response(stale=False):
+    cached_ts = _cached_timestamp(cached_data)
+
+    def _cached_response(stale=False, reason=''):
         return jsonify({
             "data": _normalize_stats_data(cached_data.get("data", [])) if isinstance(cached_data, dict) else [],
-            "timestamp": cached_data.get("timestamp", 0) if isinstance(cached_data, dict) else 0,
+            "timestamp": cached_ts,
             "stale": stale,
+            "reason": reason,
         })
 
     cache_age = None
     if isinstance(cached_data, dict):
-        try:
-            cache_age = time.time() - float(cached_data.get("timestamp", 0) or 0)
-        except (TypeError, ValueError):
-            cache_age = None
+        if cached_ts:
+            cache_age = time.time() - cached_ts
     cache_fresh = cache_age is not None and 0 <= cache_age < STATS_CACHE_TTL
 
     # Без принудительного обновления всегда отдаём сохранённый кэш,
@@ -501,12 +945,12 @@ def get_stats():
     # с сайта, не дёргая Moodle при каждом входе.
     if not force:
         if cached_data:
-            return _cached_response(stale=not cache_fresh)
+            return _cached_response(stale=not cache_fresh, reason='cache')
         return jsonify({"data": [], "timestamp": 0, "stale": True, "empty": True})
 
     if not _scrape_lock.acquire(blocking=False):
         if cached_data:
-            return _cached_response(stale=True)
+            return _cached_response(stale=True, reason='busy')
         return jsonify({"error": "Обновление уже выполняется, подождите"}), 429
 
     _cancel_scrape = False
@@ -516,12 +960,14 @@ def get_stats():
     try:
         session = _get_session()
         r_my = session.get(f"{MOODLE_URL}/my/", timeout=15)
-        if "auth.sevsu.ru" in r_my.url:
+        r_my.raise_for_status()
+        if _is_login_url(r_my.url):
             _clear_cookies_file()
             return jsonify({"error": "Сессия устарела"}), 401
 
         # --- 1. Получаем список курсов ---
         courses = []
+        courses_api_ok = False
         sesskey_match = re.search(r'"sesskey":"([^"]+)"', r_my.text)
         sesskey = sesskey_match.group(1) if sesskey_match else ""
 
@@ -530,13 +976,16 @@ def get_stats():
             payload = [{"index": 0, "methodname": "core_course_get_enrolled_courses_by_timeline_classification", "args": {"offset": 0, "limit": 0, "classification": "all", "sort": "fullname"}}]
             try:
                 r_api = session.post(api_url, json=payload, timeout=15)
+                r_api.raise_for_status()
                 api_data = r_api.json()
                 if api_data and not api_data[0].get('error'):
+                    courses_api_ok = True
                     raw_courses = api_data[0].get('data', {}).get('courses', [])
                     for c in raw_courses:
                         courses.append({"id": str(c['id']), "name": c['fullname']})
             except Exception as e:
                 _log_error("stats: AJAX course list failed", exc=e)
+                had_errors = True
 
         if not courses:
             course_pattern = re.compile(
@@ -550,9 +999,26 @@ def get_stats():
                 if name and len(name) > 3 and cid not in seen_courses:
                     seen_courses.add(cid)
                     courses.append({"id": cid, "name": name})
+            if courses:
+                courses_api_ok = True
+
+        if only_course_id:
+            courses = [c for c in courses if str(c.get('id')) == only_course_id]
+            if not courses and isinstance(cached_data, dict):
+                for c in cached_data.get('data', []) or []:
+                    if isinstance(c, dict) and str(c.get('id')) == only_course_id:
+                        courses = [{"id": str(c.get('id')), "name": c.get('name') or 'Предмет'}]
+                        break
+            if not courses:
+                return jsonify({"error": "Предмет не найден в Moodle"}), 404
 
         if not courses:
-            return jsonify({"data": [], "timestamp": time.time()})
+            if not courses_api_ok:
+                # Не смогли понять страницу — не выдаём это за «нет курсов».
+                if cached_data:
+                    return _cached_response(stale=True, reason='no_courses')
+                return jsonify({"error": "Не удалось получить список курсов Moodle"}), 502
+            return jsonify({"data": [], "timestamp": time.time(), "empty": True})
 
         # --- 2. Дедлайны из Календаря ---
         calendar_deadlines = {}
@@ -593,7 +1059,10 @@ def get_stats():
         gradebook_data = {}
         try:
             r_grade = session.get(f"{MOODLE_URL}/grade/report/overview/index.php", timeout=20)
-            if "auth.sevsu.ru" not in r_grade.url:
+            r_grade.raise_for_status()
+            if "auth.sevsu.ru" in r_grade.url:
+                had_errors = True
+            else:
                 gradebook_data = _parse_gradebook(r_grade.text)
         except Exception as e:
             _log_error("stats: gradebook request failed", exc=e)
@@ -601,14 +1070,16 @@ def get_stats():
 
         # --- 4. Гибридный сбор: идём по курсам, ищем пропущенные лабы ---
         result = []
+        auth_redirects = 0
         for c in courses:
             if _cancel_scrape:
                 return jsonify({"error": "Cancelled"}), 499
 
-            c_res = {"id": c["id"], "name": c["name"], "assignments": []}
+            c_res = {"id": c["id"], "name": c["name"], "assignments": [], "attendance": []}
 
             try:
                 cr = session.get(f"{MOODLE_URL}/course/view.php?id={c['id']}", timeout=15)
+                cr.raise_for_status()
             except Exception as e:
                 _log_error(f"stats: course {c['id']} request failed", exc=e)
                 had_errors = True
@@ -616,7 +1087,9 @@ def get_stats():
             _random_sleep()
             if _cancel_scrape:
                 return jsonify({"error": "Cancelled"}), 499
-            if "auth.sevsu.ru" in cr.url:
+            if _is_login_url(cr.url):
+                auth_redirects += 1
+                had_errors = True
                 continue
 
             act_pattern = re.compile(
@@ -662,6 +1135,7 @@ def get_stats():
                         _random_sleep()
                         try:
                             ar = session.get(f"{MOODLE_URL}/mod/assign/view.php?id={mod_id}", timeout=15)
+                            ar.raise_for_status()
                         except Exception as e:
                             _log_error(f"stats: assign {mod_id} request failed", exc=e)
                             had_errors = True
@@ -669,6 +1143,9 @@ def get_stats():
                             continue
                         if _cancel_scrape:
                             return jsonify({"error": "Cancelled"}), 499
+                        if "auth.sevsu.ru" in ar.url:
+                            had_errors = True
+                            continue
 
                         if "submissiongraded" in ar.text or "Оценено" in ar.text:
                             act_res["status"] = "Сдано"
@@ -697,30 +1174,147 @@ def get_stats():
                 else:
                     act_res["status"] = "Тест"
 
+                if mod_type == "assign":
+                    # Свежий парсинг тоже должен трактовать «Сдано» без
+                    # оценки как «Прикреплено», иначе бейдж и счётчик
+                    # расходятся, а дедлайн не синхронизируется.
+                    act_res["status"] = _normalize_grade_status(
+                        act_res.get("status", ""),
+                        act_res.get("grade", ""),
+                        act_res.get("grade_num"),
+                    )
+
                 c_res["assignments"].append(act_res)
 
-            if c_res["assignments"]:
+            # Посещаемость: ссылки на модули attendance в курсе.
+            att_pattern = re.compile(
+                r'<a[^>]+href="[^"]*?/mod/attendance/view\.php\?id=(\d+)"[^>]*>(.*?)</a>',
+                re.IGNORECASE | re.DOTALL,
+            )
+            seen_att = set()
+            for amatch in att_pattern.finditer(cr.text):
+                att_id = amatch.group(1)
+                att_name = _clean_html(amatch.group(2))
+                if att_id in seen_att:
+                    continue
+                seen_att.add(att_id)
+                c_res["attendance"].append({
+                    "id": att_id,
+                    "name": att_name or "Посещаемость",
+                    "url": f"{MOODLE_URL}/mod/attendance/view.php?id={att_id}",
+                })
+
+            if c_res["assignments"] or c_res["attendance"]:
                 result.append(c_res)
+
+        # Все страницы курсов увели на вход — сессия недействительна.
+        if courses and auth_redirects == len(courses):
+            _clear_cookies_file()
+            return jsonify({"error": "Сессия устарела"}), 401
 
         # --- 5. Кэш ---
         ts = time.time()
-        if result:
+        old_timestamps = {}
+        old_timestamp = ts
+        if isinstance(cached_data, dict):
+            raw_ts = cached_data.get("course_timestamps")
+            old_timestamps = raw_ts if isinstance(raw_ts, dict) else {}
+            try:
+                old_timestamp = float(cached_data.get("timestamp", ts) or ts)
+            except (TypeError, ValueError):
+                old_timestamp = ts
+
+        def _cache_timestamps(items, fresh_ids):
+            # Время обновления храним по каждому курсу: обновление одного
+            # предмета не должно «освежать» остальные.
+            return _course_timestamp_map(
+                items, {str(i) for i in fresh_ids}, ts, old_timestamps, old_timestamp
+            )
+
+        if only_course_id:
+            if not result and had_errors:
+                return jsonify({"error": "Не удалось обновить предмет"}), 502
+            base = cached_data.get('data', []) if isinstance(cached_data, dict) else []
+            base = base if isinstance(base, list) else []
+            new_item = result[0] if result else {
+                "id": only_course_id,
+                "name": next((c.get('name') for c in base if str(c.get('id')) == only_course_id), 'Предмет'),
+                "assignments": [],
+                "attendance": [],
+            }
+            merged = []
+            replaced = False
+            for c in base:
+                if isinstance(c, dict) and str(c.get('id')) == only_course_id:
+                    merged.append(new_item)
+                    replaced = True
+                else:
+                    merged.append(c)
+            if not replaced:
+                merged.append(new_item)
+            course_ts = _cache_timestamps(merged, {str(only_course_id)})
+            # Верхний timestamp — время последнего обновления любых данных,
+            # иначе после обновления одного предмета интерфейс показывает
+            # старую дату и кажется, что ничего не обновилось.
+            cache_ts = _latest_course_timestamp(course_ts, ts)
             try:
                 _atomic_write_json(
                     CACHE_FILE,
-                    {"timestamp": ts, "data": result, "partial": had_errors},
+                    {
+                        "timestamp": cache_ts,
+                        "course_timestamps": course_ts,
+                        "data": merged,
+                        "partial": had_errors,
+                    },
+                )
+            except Exception as e:
+                _log_error("stats: failed to write per-course cache", exc=e)
+                return jsonify({"error": "Не удалось сохранить обновление"}), 500
+            return jsonify({
+                "data": merged,
+                "timestamp": cache_ts,
+                "course_timestamps": course_ts,
+                "partial": had_errors,
+                "course_id": only_course_id,
+            })
+
+        if not result and had_errors:
+            if cached_data:
+                return _cached_response(stale=True, reason='moodle')
+            return jsonify({"error": "Не удалось загрузить данные Moodle"}), 502
+        response_ts = ts
+        if result:
+            fresh_ids = {
+                str(c.get("id")) for c in result
+                if isinstance(c, dict) and c.get("id") is not None
+            }
+            if had_errors:
+                # Частичный полный парсинг не должен выбрасывать курсы,
+                # страницы которых временно не загрузились.
+                result = _merge_partial_courses(result, cached_data)
+            course_ts = _cache_timestamps(result, fresh_ids)
+            response_ts = _latest_course_timestamp(course_ts, ts)
+            try:
+                _atomic_write_json(
+                    CACHE_FILE,
+                    {
+                        "timestamp": response_ts,
+                        "course_timestamps": course_ts,
+                        "data": result,
+                        "partial": had_errors,
+                    },
                 )
             except Exception as e:
                 _log_error("stats: failed to write cache", exc=e)
 
-        return jsonify({"data": result, "timestamp": ts, "partial": had_errors})
+        return jsonify({"data": result, "timestamp": response_ts, "partial": had_errors})
 
     except Exception as e:
         _log_error("stats: unhandled exception", exc=e)
         # Временный сбой сети не должен отбирать у пользователя уже
         # загруженную статистику.
         if cached_data:
-            return _cached_response(stale=True)
+            return _cached_response(stale=True, reason='network')
         return jsonify({"error": str(e)}), 500
     finally:
         _cancel_scrape = False

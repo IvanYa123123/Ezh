@@ -27,7 +27,7 @@ TEACHER_SCHEDULE_TTL = 6 * 3600     # ICS преподавателя — раз 
 BACKGROUND_REFRESH_INTERVAL = 6 * 3600
 BACKGROUND_REFRESH_STARTUP_DELAY = 600   # первый проход через 10 мин после старта
 BACKGROUND_REFRESH_BATCH = 30            # максимум ICS за один проход
-SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9\-]{0,80}[a-z0-9]$')
+SLUG_RE = re.compile(r'^[a-z0-9](?:[a-z0-9\-]{0,80}[a-z0-9])?$')
 
 
 def _safe_print(*args, **kwargs):
@@ -57,11 +57,22 @@ class SevSUTeacherPlanner:
                 'Chrome/120.0.0.0 Safari/537.36'
             )
         }
-        self.session = requests.Session()
-        self.session.headers.update(self.headers)
+        self._thread_local = threading.local()
         # Разбор 250-400 КБ ICS — дорогая операция. Держим результат
         # в памяти, пока файл не изменился (mtime+size).
         self._ics_mem = {}
+
+        self._lock = threading.RLock()
+        self._bg_started = False
+
+    def _build_session(self) -> requests.Session:
+        """Новая сессия для текущего потока.
+
+        requests.Session не потокобезопасна: Flask-запросы и фоновое
+        обновление не должны делить одно соединение.
+        """
+        session = requests.Session()
+        session.headers.update(self.headers)
 
         # Retry-политика как в planner.py
         try:
@@ -79,13 +90,18 @@ class SevSUTeacherPlanner:
                 pool_maxsize=8,
                 pool_block=False,
             )
-            self.session.mount('https://', adapter)
-            self.session.mount('http://', adapter)
+            session.mount('https://', adapter)
+            session.mount('http://', adapter)
         except ImportError:
             pass
+        return session
 
-        self._lock = threading.RLock()
-        self._bg_started = False
+    def _session_for_thread(self) -> requests.Session:
+        session = getattr(self._thread_local, 'session', None)
+        if session is None:
+            session = self._build_session()
+            self._thread_local.session = session
+        return session
 
     # ==============================================================
     #  СПИСОК ПРЕПОДАВАТЕЛЕЙ
@@ -114,7 +130,7 @@ class SevSUTeacherPlanner:
 
     def _fetch_teachers_from_site(self) -> list:
         try:
-            r = self.session.get(self.teachers_url, timeout=20)
+            r = self._session_for_thread().get(self.teachers_url, timeout=20)
             if r.status_code != 200:
                 _safe_print(f'[teachers] HTTP {r.status_code}', flush=True)
                 return []
@@ -202,7 +218,7 @@ class SevSUTeacherPlanner:
     def _download_ics(self, slug: str) -> str:
         url = self.calendar_url.format(slug=slug)
         try:
-            r = self.session.get(url, timeout=25)
+            r = self._session_for_thread().get(url, timeout=25)
             if r.status_code != 200:
                 _safe_print(f'[teacher_ics] {slug} HTTP {r.status_code}', flush=True)
                 return ''

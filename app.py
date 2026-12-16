@@ -164,8 +164,18 @@ _AUTH_EXEMPT_PREFIXES = ("/static/", "/vendor/")
 def _check_auth():
     if not APP_TOKEN:
         return True
-    token = request.headers.get("X-Auth-Token") or request.args.get("token", "")
-    return secrets.compare_digest(token, APP_TOKEN)
+    # Только заголовок: токен в query string попадает в логи, историю
+    # браузера и Referer, поэтому больше не принимаем его из URL.
+    token = request.headers.get("X-Auth-Token", "")
+    try:
+        # compare_digest для str требует ASCII; сравниваем байты,
+        # чтобы кириллический/эмодзи-токен не давал 500.
+        return secrets.compare_digest(
+            token.encode("utf-8", "surrogatepass"),
+            APP_TOKEN.encode("utf-8", "surrogatepass"),
+        )
+    except (AttributeError, UnicodeError):
+        return False
 
 
 @app.before_request
