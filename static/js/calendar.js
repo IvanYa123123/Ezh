@@ -71,7 +71,39 @@ function _buildScheduleByDate() {
 //  КОЛОНКА ДНЯ
 // ============================================================
 
-function _renderDayColumn(dateStr, displayDate, isToday, eventItems, pairItems, isExpanded) {
+function _alignExpandedPairRows(cal) {
+    if (typeof expandPairsMode === 'undefined' || !expandPairsMode) return;
+    // В полноэкранном дне остальные колонки скрыты: их высота равна 0,
+    // поэтому замерять строки таблицы здесь нельзя — получим «сжатые»
+    // карточки после выхода из полноэкранного режима.
+    if (cal.classList && cal.classList.contains('has-fullscreen')) return;
+    const byPair = new Map();
+    cal.querySelectorAll('.day-col .schedule-details-inner .schedule-item').forEach(card => {
+        card.style.minHeight = '';
+        const n = card.dataset.pairN;
+        if (!n) return;
+        if (!byPair.has(n)) byPair.set(n, []);
+        byPair.get(n).push(card);
+    });
+    byPair.forEach(cards => {
+        const max = Math.max(...cards.map(c => c.offsetHeight));
+        cards.forEach(c => { c.style.minHeight = max + 'px'; });
+    });
+}
+
+let _pairRowsResizeTimer = null;
+if (typeof window !== 'undefined') {
+    window.addEventListener('resize', () => {
+        if (typeof expandPairsMode === 'undefined' || !expandPairsMode) return;
+        clearTimeout(_pairRowsResizeTimer);
+        _pairRowsResizeTimer = setTimeout(() => {
+            const cal = document.getElementById('calendar');
+            if (cal) _alignExpandedPairRows(cal);
+        }, 120);
+    });
+}
+
+function _renderDayColumn(dateStr, displayDate, isToday, eventItems, pairItems, isExpanded, weekPairNumbers = null) {
     let eventsHtml = "";
     if (eventItems.length > 0) {
         eventsHtml = '<div class="day-events-block mt-2">';
@@ -80,25 +112,61 @@ function _renderDayColumn(dateStr, displayDate, isToday, eventItems, pairItems, 
     }
 
     let scheduleHtml = "";
-    if (pairItems.length > 0) {
+    const tableMode = typeof expandPairsMode !== 'undefined' && !!expandPairsMode
+        && Array.isArray(weekPairNumbers);
+    if (pairItems.length > 0 || (tableMode && weekPairNumbers.length > 0)) {
         // Время берём через _safePairTime (status.js): у кастомных пар
         // time_range может быть пустым — раньше это давало «🕒 Пары:  - ».
-        const startTime = _safePairTime(pairItems[0], 'start');
-        const endTime   = _safePairTime(pairItems[pairItems.length - 1], 'end');
+        const startTime = pairItems.length ? _safePairTime(pairItems[0], 'start') : '';
+        const endTime   = pairItems.length ? _safePairTime(pairItems[pairItems.length - 1], 'end') : '';
         const timeLabel = (startTime || endTime)
             ? `: ${startTime}${startTime && endTime ? ' - ' : ''}${endTime}`
             : '';
-        const expandedClass = isExpanded ? ' expanded' : '';
-        const arrowIcon = isExpanded ? '▲' : '▼';
-
-        scheduleHtml += `
+        const forceExpanded = isExpanded || (typeof expandPairsMode !== 'undefined' && expandPairsMode);
+        const expandedClass = forceExpanded ? ' class="expanded"' : '';
+        // Помечаем только те дни, которые раскрыл сам режим, — ручное
+        // раскрытие/полноэкранный день должны пережить выключение режима.
+        const forcedAttr = (forceExpanded && !isExpanded) ? ' data-forced-expand="1"' : '';
+        const arrowIcon = forceExpanded ? '▲' : '▼';
+        const summaryHtml = forceExpanded ? '' : `
             <div class="schedule-summary shadow-sm" onclick="toggleSchedule('${dateStr}')">
                 🕒 Пары${timeLabel} <span id="arrow-${dateStr}">${arrowIcon}</span>
-            </div>
-            <div id="schedule-details-${dateStr}"${expandedClass}>
+            </div>`;
+
+        scheduleHtml += `${summaryHtml}
+            <div id="schedule-details-${dateStr}"${expandedClass}${forcedAttr}>
                 <div class="schedule-details-inner">
         `;
-        pairItems.forEach(item => { scheduleHtml += _renderPairCard(item); });
+        if (tableMode) {
+            // Режим «всё раскрыто» = таблица: строка на номер пары, пустая
+            // ячейка там, где в этот день пары с таким номером нет.
+            const byNumber = new Map();
+            const unnumbered = [];
+            pairItems.forEach(item => {
+                if (item.n == null || item.n === '') { unnumbered.push(item); return; }
+                const n = Number(item.n);
+                if (!byNumber.has(n)) byNumber.set(n, []);
+                byNumber.get(n).push(item);
+            });
+            weekPairNumbers.forEach(n => {
+                const items = byNumber.get(n) || [];
+                if (items.length) {
+                    items.forEach(item => { scheduleHtml += _renderPairCard(item); });
+                } else {
+                    scheduleHtml += `<div class="schedule-item pair-row-spacer pair-add-slot"
+                        data-pair-n="${n}" role="button" tabindex="0"
+                        title="Добавить пару или событие"
+                        onclick="openCustomScheduleModal('${dateStr}', null, ${n})"
+                        onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openCustomScheduleModal('${dateStr}', null, ${n}); }">
+                        <span class="pair-num-badge pair-add-num" aria-hidden="true">${n}</span>
+                        <span class="pair-add-plus" aria-hidden="true">+</span>
+                    </div>`;
+                }
+            });
+            unnumbered.forEach(item => { scheduleHtml += _renderPairCard(item); });
+        } else {
+            pairItems.forEach(item => { scheduleHtml += _renderPairCard(item); });
+        }
         scheduleHtml += `</div></div>`;
     } else if (eventItems.length === 0) {
         scheduleHtml = `<div class="empty-state-inline">
@@ -168,13 +236,63 @@ function _renderDayColumn(dateStr, displayDate, isToday, eventItems, pairItems, 
 //  ГЛАВНЫЙ РЕНДЕР
 // ============================================================
 
+function _calendarVisibleDays() {
+    // Если пользователь перешёл на воскресенье (поиск, мини-календарь,
+    // стрелка с субботы), показываем колонку, иначе день «не существует».
+    if (typeof expandedDayDateStr !== 'undefined' && expandedDayDateStr) {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expandedDayDateStr);
+        if (m) {
+            const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+            if (d.getDay() === 0) return 7;
+        }
+    }
+    return (typeof hideSunday !== 'undefined' && hideSunday) ? 6 : 7;
+}
+
+function _applyExpandedDayState() {
+    const grid = document.querySelector('.calendar-grid');
+    if (!expandedDayDateStr) {
+        if (grid) grid.classList.remove('has-fullscreen');
+        return;
+    }
+    const col = document.getElementById(`day-col-${expandedDayDateStr}`);
+    if (!col || !grid) {
+        expandedDayDateStr = null;
+        if (grid) grid.classList.remove('has-fullscreen');
+        return;
+    }
+    col.classList.add('fullscreen-day');
+    grid.classList.add('has-fullscreen');
+
+    let btn = document.querySelector(`#expand-btn-wrap-${expandedDayDateStr} .day-expand-btn`);
+    if (btn) {
+        btn.classList.add('is-expanded');
+        let lbl = btn.querySelector('.day-expand-label');
+        if (lbl) lbl.textContent = 'Свернуть';
+    }
+
+    let details = document.getElementById(`schedule-details-${expandedDayDateStr}`);
+    let arrow   = document.getElementById(`arrow-${expandedDayDateStr}`);
+    if (details) details.classList.add('expanded');
+    if (arrow) arrow.textContent = "▲";
+}
+
+let _calendarRenderToken = 0;
+
 async function renderCalendar() {
+    // Рендер может быть запущен повторно, пока предыдущий ждёт задачи.
+    // Устаревший вызов не должен дорисовывать карточки в новый DOM.
+    const renderToken = ++_calendarRenderToken;
     const calDir = window._calDir;
     window._calDir = null;
 
     // Запоминаем, какие дни были развёрнуты
     let openDays = new Set();
     document.querySelectorAll('div[id^="schedule-details-"]').forEach(el => {
+        // Принудительно раскрытые режимом «Развёрнутый» дни не считаем
+        // ручным состоянием: иначе после выключения режима они остаются
+        // раскрытыми до перезагрузки страницы.
+        if (el.dataset.forcedExpand === '1') return;
         if (el.classList.contains('expanded')) {
             openDays.add(el.id.replace('schedule-details-', ''));
         }
@@ -218,8 +336,28 @@ async function renderCalendar() {
 
     const scheduleByDate = _buildScheduleByDate();
     const htmlParts = [];
+    const tableMode = typeof expandPairsMode !== 'undefined' && !!expandPairsMode;
 
-    for (let i = 0; i < 7; i++) {
+    // Строки таблицы — только те номера пар, которые реально есть на неделе.
+    let weekPairNumbers = null;
+    if (tableMode) {
+        const numbers = new Set();
+        const dayCount = _calendarVisibleDays();
+        for (let i = 0; i < dayCount; i++) {
+            const d = new Date(currentBaseDate);
+            d.setDate(d.getDate() + i);
+            const dateStr = getLocalDateStr(d);
+            const all = (scheduleByDate.get(dateStr) || []).concat(getCustomItemsForDate(dateStr));
+            all.forEach(item => {
+                if (item.is_custom && item.is_event) return;
+                if (item.n != null && item.n !== '') numbers.add(Number(item.n));
+            });
+        }
+        weekPairNumbers = Array.from(numbers).sort((a, b) => a - b);
+    }
+
+    const dayCount = _calendarVisibleDays();
+    for (let i = 0; i < dayCount; i++) {
         const d = new Date(currentBaseDate);
         d.setDate(d.getDate() + i);
         const dateStr = getLocalDateStr(d);
@@ -237,16 +375,24 @@ async function renderCalendar() {
         pairItems.sort(_sortItemsByTime);
 
         const isExpanded = openDays.has(dateStr);
-        htmlParts.push(_renderDayColumn(dateStr, displayDate, isToday, eventItems, pairItems, isExpanded));
+        htmlParts.push(_renderDayColumn(dateStr, displayDate, isToday, eventItems, pairItems, isExpanded, weekPairNumbers));
     }
 
     cal.innerHTML = htmlParts.join('');
+    cal.classList.toggle('expand-pairs-mode', typeof expandPairsMode !== 'undefined' && !!expandPairsMode);
+    cal.classList.toggle('hide-sunday', _calendarVisibleDays() === 6);
+
+    // Развёрнутый день применяем сразу: иначе .has-fullscreen скрывает
+    // все колонки, пока класс полного экрана ещё не выставлен.
+    _applyExpandedDayState();
 
     // Раскладываем «+ Заметка»: где поместилась — в топе, где нет — в футере
     _layoutScheduleNotes(cal);
+    _alignExpandedPairRows(cal);
 
     try {
         let tasks = await apiLoadTasks(startStr, endStr);
+        if (renderToken !== _calendarRenderToken) return;
         if (typeof renderTasksStaggered === 'function') {
             renderTasksStaggered(tasks);
         } else {
@@ -258,6 +404,7 @@ async function renderCalendar() {
     if (typeof renderTeachersCalendars === 'function') renderTeachersCalendars();
     if (typeof renderTeachingLoad === 'function') renderTeachingLoad();
     if (typeof refreshRoomsForCurrentWeek === 'function') refreshRoomsForCurrentWeek();
+    if (typeof refreshRoomOccupancy === 'function') refreshRoomOccupancy(false);
 
     if (typeof renderSyncFreshness === 'function') renderSyncFreshness();
     if (typeof renderMiniCalendar === 'function') renderMiniCalendar();
@@ -267,29 +414,7 @@ async function renderCalendar() {
         try { renderSuggestions(); } catch (e) { console.error(e); }
     }
 
-    if (expandedDayDateStr) {
-        let grid = document.querySelector('.calendar-grid');
-        let col = document.getElementById(`day-col-${expandedDayDateStr}`);
-        if (col) {
-            col.classList.add('fullscreen-day');
-            grid.classList.add('has-fullscreen');
-
-            let btn = document.querySelector(`#expand-btn-wrap-${expandedDayDateStr} .day-expand-btn`);
-            if (btn) {
-                btn.classList.add('is-expanded');
-                let lbl = btn.querySelector('.day-expand-label');
-                if (lbl) lbl.textContent = 'Свернуть';
-            }
-
-            let details = document.getElementById(`schedule-details-${expandedDayDateStr}`);
-            let arrow   = document.getElementById(`arrow-${expandedDayDateStr}`);
-            if (details) details.classList.add('expanded');
-            if (arrow) arrow.textContent = "▲";
-            rebalanceDayText(expandedDayDateStr);
-        } else {
-            expandedDayDateStr = null;
-        }
-    }
+    if (expandedDayDateStr) rebalanceDayText(expandedDayDateStr);
 }
 
 // ============================================================

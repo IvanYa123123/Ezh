@@ -26,6 +26,102 @@ function _searchWidgets(query) {
     return SEARCHABLE_WIDGETS.filter(w => w.name.toLowerCase().includes(q));
 }
 
+const SEARCHABLE_SETTINGS = [
+    { name: 'Группа и подгруппа', tab: 'tab-general', target: 'groupSettingsGroup', keywords: 'группа подгруппа' },
+    { name: 'Город погоды', tab: 'tab-general', target: 'settingsWeatherCityValue', keywords: 'погода город севастополь' },
+    { name: 'Показывать преподавателей', tab: 'tab-general', target: 'settingsToggleTeacher', keywords: 'преподаватель фио' },
+    { name: 'Показывать аудитории', tab: 'tab-general', target: 'settingsToggleLocation', keywords: 'аудитория кабинет' },
+    { name: 'Развёрнутый режим пар', tab: 'tab-general', target: 'settingsToggleExpandPairs', keywords: 'пары развернуть свернуть' },
+    { name: 'Скрыть воскресенье', tab: 'tab-general', target: 'settingsToggleHideSunday', keywords: 'воскресенье скрыть выходной день' },
+    { name: 'Формат общих пар', tab: 'tab-general', target: 'settingsSharedPairFormat', keywords: 'общие пары формат' },
+    { name: 'Статус-строка', tab: 'tab-general', target: 'settingsToggleStatus', keywords: 'статус строка' },
+    { name: 'Уведомления', tab: 'tab-general', target: 'settingsNotifEnabled', keywords: 'уведомления напоминания' },
+    { name: 'Спящий режим', tab: 'tab-general', target: 'settingsToggleSleepMode', keywords: 'ежик спящий режим' },
+    { name: 'Раздельные друзья и преподаватели', tab: 'tab-general', target: 'settingsToggleSeparateFriendsTeachers', keywords: 'друзья преподаватели вкладки' },
+    { name: 'Раздел друзей', tab: 'tab-general', target: 'settingsToggleFriendsSection', keywords: 'друзья раздел' },
+    { name: 'Раздел преподавателей', tab: 'tab-general', target: 'settingsToggleTeachersSection', keywords: 'преподаватели раздел' },
+    { name: 'Виджет: мини-календарь', tab: 'tab-widgets', target: 'settingsToggleWidgetMiniCal', keywords: 'виджет мини календарь' },
+    { name: 'Виджет: глобальная статистика', tab: 'tab-widgets', target: 'settingsToggleWidgetGlobal', keywords: 'виджет статистика' },
+    { name: 'Виджет: лабораторные', tab: 'tab-widgets', target: 'settingsToggleWidgetLabs', keywords: 'виджет лабы лабораторные' },
+    { name: 'Виджет: предложения', tab: 'tab-widgets', target: 'settingsToggleWidgetSuggestions', keywords: 'виджет предложения подсказки' },
+    { name: 'Виджет: темп семестра', tab: 'tab-widgets', target: 'settingsToggleWidgetPacing', keywords: 'виджет темп семестр' },
+    { name: 'Виджет: погода', tab: 'tab-widgets', target: 'settingsToggleWidgetWeather', keywords: 'виджет погода' },
+    { name: 'Виджет: свободные аудитории', tab: 'tab-widgets', target: 'settingsToggleWidgetRoom', keywords: 'виджет аудитории комнаты' },
+    { name: 'Виджет: нагрузка преподавателя', tab: 'tab-widgets', target: 'settingsToggleWidgetTeachingLoad', keywords: 'виджет нагрузка преподаватель' },
+    { name: 'Виджет: посещаемость', tab: 'tab-widgets', target: 'settingsToggleWidgetAttendance', keywords: 'виджет посещаемость moodle' },
+    { name: 'Виджет: средний балл', tab: 'tab-widgets', target: 'settingsToggleWidgetMoodleAvg', keywords: 'виджет средний балл moodle' },
+    { name: 'Виджет: баллы по предмету', tab: 'tab-widgets', target: 'settingsToggleWidgetMoodleSubj', keywords: 'виджет баллы предмет moodle' },
+    { name: 'Синхронизация Moodle при запуске', tab: 'tab-system', target: 'settingsToggleMoodleSyncOnStart', keywords: 'moodle синхронизация запуск' },
+];
+
+function _searchSettings(query) {
+    const q = (query || '').toLowerCase().trim();
+    if (!q) return [];
+    return SEARCHABLE_SETTINGS.filter(s =>
+        s.name.toLowerCase().includes(q) || (s.keywords || '').toLowerCase().includes(q)
+    );
+}
+
+function _flashSearchTarget(target) {
+    if (!target) return;
+    const selector = 'input:not([type="hidden"]), select, textarea, button';
+    const control = target.matches(selector)
+        ? target
+        : (target.querySelector(selector) || target.closest('button'));
+    // Подсвечиваем строку настройки целиком, а не крошечный чекбокс:
+    // иначе визуально «ничего не нашлось».
+    const highlight = target.closest('label.settings-row')
+        || target.closest('label')
+        || target.closest('.settings-group')
+        || target;
+    highlight.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    highlight.classList.add('search-target-flash');
+    if (control && typeof control.focus === 'function') {
+        try { control.focus({ preventScroll: true }); } catch (e) { control.focus(); }
+    }
+    setTimeout(() => highlight.classList.remove('search-target-flash'), 1600);
+}
+
+function openSearchSetting(tabId, targetId) {
+    let applied = false;
+    const apply = () => {
+        if (applied) return;
+        applied = true;
+        setTimeout(() => {
+            const tabBtn = document.querySelector(`#settingsModal .nav-link[data-bs-target="#${tabId}"]`);
+            if (tabBtn && typeof bootstrap !== 'undefined') {
+                try { bootstrap.Tab.getOrCreateInstance(tabBtn).show(); } catch (e) { tabBtn.click(); }
+            }
+            const target = document.getElementById(targetId) || document.getElementById(tabId);
+            _flashSearchTarget(target);
+            // «Город погоды» — это кнопка, которая раскрывает отдельную
+            // модалку; без клика поиск только подсвечивал бы закрытую строку.
+            if (targetId === 'settingsWeatherCityValue'
+                    && typeof openWeatherCityPickerFromSettings === 'function') {
+                openWeatherCityPickerFromSettings();
+            }
+        }, 30);
+    };
+
+    const modalEl = document.getElementById('settingsModal');
+    if (modalEl && modalEl.classList.contains('show')) {
+        apply();
+        return;
+    }
+    if (modalEl && typeof bootstrap !== 'undefined') {
+        // Ждём окончания анимации: openSettingsModal выставляет вкладку
+        // «Общие», и переключение до shown.bs.modal могло быть перебито.
+        modalEl.addEventListener('shown.bs.modal', apply, { once: true });
+    }
+    if (typeof openSettingsModal === 'function') openSettingsModal();
+    setTimeout(apply, 500);
+}
+
+function openSearchSettingFromResults(tabId, targetId) {
+    if (typeof closeSearchModal === 'function') closeSearchModal();
+    openSearchSetting(tabId, targetId);
+}
+
 // === Инлайн-поиск в шапке ===
 let _inlineSearchDebounce = null;
 let _inlineSearchQuery = '';
@@ -60,6 +156,11 @@ function initInlineSearch() {
             show();
         } catch (e) {
             console.error('[inline-search] failed', e);
+            // Настройки ищутся локально — показываем их даже без ответа API.
+            if (_inlineSearchQuery === query) {
+                _renderInlineResults({ tasks: [], events: [], lessons: [], teachers: [], rooms: [] }, query);
+                show();
+            }
         }
     }
 
@@ -70,8 +171,9 @@ function initInlineSearch() {
         const teachers = Array.isArray(data.teachers) ? data.teachers : [];
         const rooms    = Array.isArray(data.rooms)    ? data.rooms    : [];
         const widgets  = _searchWidgets(q);
+        const settings = _searchSettings(q);
 
-        if (tasks.length + events.length + lessons.length + teachers.length + rooms.length + widgets.length === 0) {
+        if (tasks.length + events.length + lessons.length + teachers.length + rooms.length + widgets.length + settings.length === 0) {
             dropdown.innerHTML = `<div class="autocomplete-item autocomplete-empty">Ничего не найдено по «${escapeHtml(q)}»</div>`;
             return;
         }
@@ -123,6 +225,12 @@ function initInlineSearch() {
                 html += `<div class="autocomplete-item" data-action="widget" data-widget="${escapeAttr(w.id)}">🧩 ${highlightText(w.name, q)}</div>`;
             });
         }
+        if (settings.length > 0) {
+            html += `<div class="search-section-title" style="padding: 6px 14px 2px; margin: 0;">⚙️ Настройки</div>`;
+            settings.slice(0, 4).forEach(s => {
+                html += `<div class="autocomplete-item" data-action="setting" data-tab="${escapeAttr(s.tab)}" data-target="${escapeAttr(s.target)}">⚙️ ${highlightText(s.name, q)}</div>`;
+            });
+        }
         dropdown.innerHTML = html;
     }
 
@@ -158,8 +266,9 @@ function initInlineSearch() {
         if (e.key === 'Escape') { hide(); input.blur(); }
         if (e.key === 'Enter') {
             e.preventDefault();
-            const first = dropdown.querySelector('.autocomplete-item[data-date]');
-            if (first) onInlineSearchClick(first.dataset.date);
+            // Enter запускает первый результат любого типа, а не только дату.
+            const first = dropdown.querySelector('.autocomplete-item[data-action]');
+            if (first) first.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
         }
     });
 
@@ -174,6 +283,9 @@ function initInlineSearch() {
         } else if (action === 'widget') {
             hide();
             if (typeof openSettingsModal === 'function') openSettingsModal();
+        } else if (action === 'setting') {
+            hide();
+            openSearchSetting(item.dataset.tab, item.dataset.target);
         } else if (action === 'room') {
             hide();
             const room = item.dataset.room || '';
@@ -332,9 +444,10 @@ function renderSearchResults() {
     const teachers = _searchResults.teachers || [];
     const rooms    = _searchResults.rooms    || [];
     const widgets  = _searchWidgets(q);
+    const settings = _searchSettings(q);
 
     const total = tasks.length + events.length + lessons.length
-        + teachers.length + rooms.length + widgets.length;
+        + teachers.length + rooms.length + widgets.length + settings.length;
 
     if (total === 0) {
         container.innerHTML = `
@@ -434,7 +547,18 @@ function renderSearchResults() {
         });
     }
 
-    html += `<div class="search-meta">Запрос: «${escapeHtml(q)}» · Найдено: ${_searchMeta.count}</div>`;
+    if (settings.length > 0) {
+        html += `<div class="search-section-title mt-3">⚙️ Настройки · ${settings.length}</div>`;
+        settings.forEach(s => {
+            html += `
+                <div class="search-result-card" onclick="openSearchSettingFromResults('${escapeJsString(s.tab)}','${escapeJsString(s.target)}')">
+                    <div class="search-result-text">⚙️ ${highlightText(s.name, q)}</div>
+                    <div class="text-muted small mt-1">Открыть настройку</div>
+                </div>`;
+        });
+    }
+
+    html += `<div class="search-meta">Запрос: «${escapeHtml(q)}» · Найдено: ${total}</div>`;
 
     container.innerHTML = html;
 }

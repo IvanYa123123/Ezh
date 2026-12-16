@@ -1070,6 +1070,7 @@ function loadPreset(index) {
     }
 
     renderCustomThemePanel();
+    if (typeof updateCustomThemePanelVisibility === 'function') updateCustomThemePanelVisibility();
     if (typeof updateCurrentThemeLabel === 'function') updateCurrentThemeLabel();
 }
 

@@ -71,6 +71,137 @@ body.cursor-hidden * {
     position: relative;
 }
 
+/* Погода над ёжиком: эмодзи + анимация по типу погоды */
+.hh-weather-fx {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 2px);
+    width: 132px;
+    height: 80px;
+    margin-left: -66px;
+    pointer-events: none;
+    z-index: 6;
+}
+
+.hh-weather-emoji {
+    position: absolute;
+    left: 50%;
+    top: 28px;
+    transform: translateX(-50%);
+    font-size: 26px;
+    line-height: 1;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 4px rgba(0,0,0,.25));
+    animation: hhWeatherPop 0.35s cubic-bezier(.2,.9,.35,1.4) both;
+}
+
+@keyframes hhWeatherPop {
+    from { opacity: 0; transform: translateX(-50%) scale(.4) translateY(8px); }
+    to   { opacity: 1; transform: translateX(-50%) scale(1) translateY(0); }
+}
+
+/* Тучи сгущаются */
+.hh-cloud {
+    position: absolute;
+    top: 6px;
+    left: 34px;
+    width: 42px;
+    height: 15px;
+    background: #dfe8f0;
+    border-radius: 999px;
+    box-shadow: 0 2px 5px rgba(40, 60, 80, .12);
+    opacity: 0;
+    animation: hhCloudGather .9s ease-out forwards;
+}
+.hh-cloud::before,
+.hh-cloud::after {
+    content: "";
+    position: absolute;
+    background: inherit;
+    border-radius: 50%;
+}
+.hh-cloud::before { left: 7px;  top: -10px; width: 23px; height: 23px; }
+.hh-cloud::after  { left: 24px; top: -6px;  width: 16px; height: 16px; }
+.hh-cloud.c1 { --hh-from: -34px; animation-delay: .05s; }
+.hh-cloud.c2 { --hh-from: 20px;  top: 0;  left: 56px; width: 34px; animation-delay: .22s; }
+.hh-cloud.c3 { --hh-from: 38px;  top: 12px; left: 6px; width: 32px; animation-delay: .38s; opacity: .85; }
+.hh-cloud.c4 { --hh-from: -46px; top: 20px; left: 44px; width: 30px; animation-delay: .52s; opacity: .75; }
+.hh-cloud.c5 { --hh-from: 52px;  top: -4px; left: 82px; width: 26px; animation-delay: .66s; opacity: .7; }
+
+@keyframes hhCloudGather {
+    from { opacity: 0; transform: translateX(var(--hh-from, -20px)) scale(.6); }
+    to   { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+/* Дождь */
+.hh-rain-drop {
+    position: absolute;
+    top: 27px;
+    width: 2px;
+    height: 9px;
+    border-radius: 2px;
+    background: linear-gradient(#bfe3ff, #4aa3e8);
+    opacity: 0;
+    animation: hhRainFall .75s linear infinite;
+}
+@keyframes hhRainFall {
+    0%   { opacity: 0; transform: translateY(0); }
+    18%  { opacity: 1; }
+    100% { opacity: 0; transform: translateY(43px); }
+}
+
+/* Солнце с лучиками */
+.hh-sun-rays {
+    position: absolute;
+    left: 50%;
+    top: 12px;
+    width: 58px;
+    height: 58px;
+    margin-left: -29px;
+    border-radius: 50%;
+    background: repeating-conic-gradient(from 0deg,
+        rgba(255, 202, 40, .85) 0deg 4deg,
+        transparent 4deg 26deg);
+    animation: hhSunRays 9s linear infinite;
+    opacity: .9;
+}
+.hh-sun-core {
+    position: absolute;
+    left: 50%;
+    top: 23px;
+    width: 36px;
+    height: 36px;
+    margin-left: -18px;
+    border-radius: 50%;
+    background: radial-gradient(circle, #fff8cf 0%, rgba(255, 213, 79, .85) 45%, transparent 72%);
+    animation: hhSunGlow 2.4s ease-in-out infinite;
+}
+@keyframes hhSunRays {
+    to { transform: rotate(360deg); }
+}
+@keyframes hhSunGlow {
+    0%, 100% { transform: scale(1); opacity: .85; }
+    50%      { transform: scale(1.12); opacity: 1; }
+}
+
+/* Снег */
+.hh-snowflake {
+    position: absolute;
+    top: 20px;
+    color: #cfeaff;
+    font-size: 12px;
+    line-height: 1;
+    text-shadow: 0 1px 3px rgba(60, 110, 160, .45);
+    opacity: 0;
+    animation: hhSnowFall 2s linear infinite;
+}
+@keyframes hhSnowFall {
+    0%   { opacity: 0; transform: translate(0, 0) rotate(0deg); }
+    15%  { opacity: 1; }
+    50%  { transform: translate(5px, 20px) rotate(90deg); }
+    100% { opacity: 0; transform: translate(-4px, 44px) rotate(180deg); }
+}
+
 .hh-normal-wrap {
     width: 100%;
     height: 100%;

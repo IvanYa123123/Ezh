@@ -12,6 +12,16 @@
 // Ctrl+N убран: браузер перехватывает его раньше и preventDefault
 // не помогает.
 
+function _classifyNavKey(e) {
+    const code = e.code || '';
+    if (code !== 'BracketLeft' && code !== 'BracketRight') return null;
+    if (e.ctrlKey || e.metaKey || e.altKey) return null;
+    return {
+        dir: code === 'BracketRight' ? 1 : -1,
+        isEvent: !!e.shiftKey,
+    };
+}
+
 (function () {
 
     function _isTypingContext(el) {
@@ -45,30 +55,23 @@
         const key = (e.key || '').toLowerCase();
         const code = e.code || '';
 
-        // ─── [ / ]: заметки, { / }: события ────────────────────
+        // ─── [ / ]: заметки, Shift+[ / ]: события ──────────────
         // Физические коды клавиш: не зависят от раскладки.
-        const isNotePrev  = code === 'BracketLeft';
-        const isNoteNext  = code === 'BracketRight';
-        const isEventPrev = code === 'BraceLeft';
-        const isEventNext = code === 'BraceRight';
-
-        if (isNotePrev || isNoteNext || isEventPrev || isEventNext) {
-            if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const nav = _classifyNavKey(e);
+        if (nav) {
             if (_isTypingContext(e.target)) return;
             if (_isModalOpen()) return;
             e.preventDefault();
-            const dir = (isNoteNext || isEventNext) ? 1 : -1;
-            const isEvent = isEventPrev || isEventNext;
-            if (isEvent) {
-                if (typeof navigateEventFromHere === 'function') navigateEventFromHere(dir);
+            if (nav.isEvent) {
+                if (typeof navigateEventFromHere === 'function') navigateEventFromHere(nav.dir);
             } else if (typeof navigateNoteFromHere === 'function') {
-                navigateNoteFromHere(dir);
+                navigateNoteFromHere(nav.dir);
             }
             return;
         }
 
         // ─── Ctrl/⌘ + K: фокус на инлайн-поиск ─────────────────
-        if (key === 'k' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        if (code === 'KeyK' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
             e.preventDefault();
 
             if (_isSearchModalOpen()) {

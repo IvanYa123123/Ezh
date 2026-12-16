@@ -19,7 +19,7 @@ function updateTimeFromClassNum() {
     }
 }
 
-function toggleCsFields() {
+function toggleCsFields(syncTime = true) {
     let isEvent = document.getElementById('csTypeEvent').checked;
     document.getElementById('csClassFields').style.display = isEvent ? 'none' : 'block';
     document.getElementById('csLessonLabel').textContent = isEvent ? 'Текст события' : 'Название предмета';
@@ -33,8 +33,12 @@ function toggleCsFields() {
     } else {
         selectNum.style.display = 'block';
         timeWrapper.style.display = 'flex';
-        updateTimeFromClassNum();
+        if (syncTime) updateTimeFromClassNum();
     }
+}
+
+function _defaultEventEndTime(hour) {
+    return hour === 23 ? '23:59' : String(hour + 1).padStart(2, '0') + ':00';
 }
 
 function checkScheduleConflict(baseDateStr, timeRange, recurrence, ignoreCustomId = null) {
@@ -95,7 +99,7 @@ function askRecurrenceMode(actionTitle, targetDate) {
     });
 }
 
-function openCustomScheduleModal(dateStr, itemId = null) {
+function openCustomScheduleModal(dateStr, itemId = null, presetClassNum = null) {
     document.getElementById('csTargetDate').value = dateStr;
     let modalTitle = document.getElementById('customScheduleModalTitle');
     let delBtn = document.getElementById('csDeleteBtn');
@@ -136,12 +140,21 @@ function openCustomScheduleModal(dateStr, itemId = null) {
         document.getElementById('csBaseDate').value = dateStr;
         modalTitle.textContent = 'Добавить в расписание';
         delBtn.style.display = 'none';
-        document.getElementById('csTypeEvent').checked = true;
 
-        let now = new Date();
-        let h = now.getHours();
-        document.getElementById('csTimeStart').value = String(h).padStart(2, '0') + ':00';
-        document.getElementById('csTimeEnd').value   = String((h + 1) % 24).padStart(2, '0') + ':00';
+        const presetNum = presetClassNum != null ? String(presetClassNum) : null;
+        if (presetNum && classTimes[presetNum]) {
+            // Плюсик в пустой ячейке таблицы открывает пару с нужным номером.
+            document.getElementById('csTypeClass').checked = true;
+            document.getElementById('csClassNum').value = presetNum;
+            document.getElementById('csTimeStart').value = classTimes[presetNum].start;
+            document.getElementById('csTimeEnd').value   = classTimes[presetNum].end;
+        } else {
+            document.getElementById('csTypeEvent').checked = true;
+            let now = new Date();
+            let h = now.getHours();
+            document.getElementById('csTimeStart').value = String(h).padStart(2, '0') + ':00';
+            document.getElementById('csTimeEnd').value   = _defaultEventEndTime(h);
+        }
 
         document.getElementById('csLesson').value = '';
         document.getElementById('csTypeName').value = '';
@@ -149,7 +162,9 @@ function openCustomScheduleModal(dateStr, itemId = null) {
         document.getElementById('csLocation').value = '';
         document.getElementById('csRecurrence').value = 'none';
     }
-    toggleCsFields();
+    // При открытии на редактирование не перетираем сохранённое время
+    // стандартной парой из селекта.
+    toggleCsFields(false);
 
     let modalEl = document.getElementById('customScheduleModal');
     let modal = bootstrap.Modal.getInstance(modalEl) || new bootstrap.Modal(modalEl);
@@ -181,38 +196,41 @@ async function saveCustomSchedule() {
 
     if (!start || !end || !payload.lesson) return alert("Заполните время и название!");
 
-    // Для редактируемого повторяющегося события конфликт нужно проверить
-    // именно на выбранном вхождении (targetDate), а не только на базовой дате серии.
-    let conflictBaseDate = payload.base_date;
-    if (id) {
-        const originalItem = customScheduleItems.find(i => i.id == id);
-        if (originalItem && originalItem.recurrence !== 'none' && targetDate) {
-            conflictBaseDate = targetDate;
-        }
+    let originalItem = id ? customScheduleItems.find(i => i.id == id) : null;
+    let recurrenceMode = null;
+    if (originalItem && originalItem.recurrence !== 'none') {
+        recurrenceMode = await askRecurrenceMode("Изменить событие", targetDate);
+        if (recurrenceMode !== "1" && recurrenceMode !== "2") return;
     }
-    let conflict = checkScheduleConflict(conflictBaseDate, payload.time_range, payload.recurrence, id);
-    if (!conflict && conflictBaseDate !== payload.base_date) {
-        conflict = checkScheduleConflict(payload.base_date, payload.time_range, payload.recurrence, id);
+
+    // Для «только это событие» проверяем единственную дату и не учитываем
+    // будущие повторы старой серии — иначе появляются ложные конфликты.
+    const effectiveRecurrence = recurrenceMode === "1" ? 'none' : payload.recurrence;
+    let conflictBaseDate = payload.base_date;
+    if (recurrenceMode === "1") {
+        conflictBaseDate = targetDate;
+    } else if (originalItem && originalItem.recurrence !== 'none' && targetDate) {
+        conflictBaseDate = targetDate;
+    }
+    let conflict = checkScheduleConflict(conflictBaseDate, payload.time_range, effectiveRecurrence, id);
+    if (!conflict && recurrenceMode !== "1" && conflictBaseDate !== payload.base_date) {
+        conflict = checkScheduleConflict(payload.base_date, payload.time_range, effectiveRecurrence, id);
     }
     if (conflict && !confirm(conflict.msg + "\n\nВсё равно сохранить?")) return;
 
     try {
         if (id) {
-            let originalItem = customScheduleItems.find(i => i.id == id);
-            if (originalItem && originalItem.recurrence !== 'none') {
-                let mode = await askRecurrenceMode("Изменить событие", targetDate);
-                if (mode === "1") {
-                    let ex = JSON.parse(originalItem.exceptions || '[]');
-                    if (!ex.includes(targetDate)) ex.push(targetDate);
-                    await apiUpdateCustomSchedule(id, {...originalItem, exceptions: JSON.stringify(ex)});
-                    payload.base_date = targetDate;
-                    payload.recurrence = 'none';
-                    await apiCreateCustomSchedule(payload);
-                    let mainModal = bootstrap.Modal.getInstance(document.getElementById('customScheduleModal'));
-                    if (mainModal) mainModal.hide();
-                    await refreshCustomSchedule();
-                    return;
-                } else if (mode !== "2") return;
+            if (recurrenceMode === "1") {
+                let ex = JSON.parse(originalItem.exceptions || '[]');
+                if (!ex.includes(targetDate)) ex.push(targetDate);
+                await apiUpdateCustomSchedule(id, {...originalItem, exceptions: JSON.stringify(ex)});
+                payload.base_date = targetDate;
+                payload.recurrence = 'none';
+                await apiCreateCustomSchedule(payload);
+                let mainModal = bootstrap.Modal.getInstance(document.getElementById('customScheduleModal'));
+                if (mainModal) mainModal.hide();
+                await refreshCustomSchedule();
+                return;
             }
             payload.exceptions = originalItem ? originalItem.exceptions : '[]';
             await apiUpdateCustomSchedule(id, payload);
@@ -284,7 +302,8 @@ function openSubjectSettings(origLesson) {
     document.getElementById('subjectTeacher').value    = s.teacher || "";
     document.getElementById('subjectLocation').value   = s.location || "";
 
-    new bootstrap.Modal(document.getElementById('subjectSettingsModal')).show();
+    const modalEl = document.getElementById('subjectSettingsModal');
+    if (modalEl) bootstrap.Modal.getOrCreateInstance(modalEl).show();
 }
 
 async function saveSubjectSettings() {
@@ -307,4 +326,7 @@ async function saveSubjectSettings() {
     
     // ДИНАМИЧЕСКОЕ ОБНОВЛЕНИЕ ВИДЖЕТА ПРИ СМЕНЕ НАЗВАНИЯ ПРЕДМЕТА
     if (typeof renderSuggestions === 'function') renderSuggestions(true);
+    if (window.hasLoadedMoodleStats && typeof renderProAttendance === 'function') {
+        try { renderProAttendance(); } catch (e) { console.error("renderProAttendance failed:", e); }
+    }
 }

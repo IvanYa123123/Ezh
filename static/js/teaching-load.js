@@ -20,6 +20,36 @@ function _formatTeachingMins(mins) {
     return `${m} м`;
 }
 
+function _teachingSemesterRange(now = new Date()) {
+    const year = now.getFullYear();
+    const month = now.getMonth(); // 0 = январь
+    if (month >= 8) {
+        return { start: `${year}-09-01`, end: `${year}-12-31` };
+    }
+    if (month <= 5) {
+        return { start: `${year}-02-01`, end: `${year}-06-30` };
+    }
+    // Июль-август — межсеместье: показываем прошедший весенний семестр.
+    return { start: `${year}-02-01`, end: `${year}-06-30` };
+}
+
+function _teachingSemesterItems(items, now = new Date()) {
+    const range = _teachingSemesterRange(now);
+    return (items || []).filter(item =>
+        item && item.date >= range.start && item.date <= range.end
+    );
+}
+
+function _teachingSubjectCount(items) {
+    const subjects = new Set();
+    (items || []).forEach(item => {
+        if (!item || item.is_event) return;
+        const lesson = String(item.lesson || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (lesson) subjects.add(lesson);
+    });
+    return subjects.size;
+}
+
 function renderTeachingLoad() {
     const card = document.getElementById('widgetTeachingLoadCard');
     if (!card) return;
@@ -31,6 +61,10 @@ function renderTeachingLoad() {
     const dates = _teachingLoadWeekDates();
     const dateSet = new Set(dates);
     const weekItems = cachedSchedule.filter(item => dateSet.has(item.date));
+
+    // Дисциплины считаем за текущий семестр, а не за неделю: в кэше
+    // преподавателя лежат пары за несколько лет.
+    const semesterItems = _teachingSemesterItems(cachedSchedule);
 
     const dayNames = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
     let totalMins = 0;
@@ -68,7 +102,7 @@ function renderTeachingLoad() {
             dayRows.push(`
                 <div class="teaching-load-day">
                     <span>${dayNames[index]}</span>
-                    <span>${dayPairs.length} · ${_formatTeachingMins(dayMins)}${dayGaps ? ` · ${dayGaps} ${plural(dayGaps, 'окно', 'окна', 'окон')}` : ''}</span>
+                    <span>${dayPairs.length} ${plural(dayPairs.length, 'пара', 'пары', 'пар')}${dayGaps ? ` · ${dayGaps} ${plural(dayGaps, 'окно', 'окна', 'окон')}` : ''}</span>
                 </div>`);
         }
     });
@@ -76,11 +110,13 @@ function renderTeachingLoad() {
     const hoursEl = document.getElementById('teachingLoadHours');
     const pairsEl = document.getElementById('teachingLoadPairs');
     const gapsEl = document.getElementById('teachingLoadGaps');
+    const subjectsEl = document.getElementById('teachingLoadSubjects');
     const detailEl = document.getElementById('teachingLoadDetail');
 
     if (hoursEl) hoursEl.textContent = (totalMins / 60).toFixed(1).replace('.', ',');
     if (pairsEl) pairsEl.textContent = String(totalPairs);
     if (gapsEl) gapsEl.textContent = String(totalGaps);
+    if (subjectsEl) subjectsEl.textContent = String(_teachingSubjectCount(semesterItems));
     if (detailEl) {
         if (!totalPairs) {
             detailEl.innerHTML = '<div class="teaching-load-empty">На этой неделе пар нет</div>';

@@ -47,8 +47,18 @@ function toggleExpandDay(dateStr) {
         let arrow   = document.getElementById(`arrow-${dateStr}`);
         if (details) details.classList.remove('expanded');
         if (arrow)   arrow.textContent = "▼";
-        rebalanceDayText(dateStr);
-        _layoutScheduleNotes();
+        // Перерисовываем неделю целиком: иначе в табличном режиме остаются
+        // строки/высоты, посчитанные для одной широкой колонки, и пропадают
+        // пары, добавленные позже. Высоты строк пересчитываем после
+        // анимации ширины колонок.
+        renderCalendar();
+        clearTimeout(window._pairRowsReflowTimer);
+        window._pairRowsReflowTimer = setTimeout(() => {
+            const cal = document.getElementById('calendar');
+            if (!cal) return;
+            _alignExpandedPairRows(cal);
+            _layoutScheduleNotes(cal);
+        }, 450);
     } else {
         col.classList.add('fullscreen-day');
         grid.classList.add('has-fullscreen');

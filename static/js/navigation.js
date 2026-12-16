@@ -6,9 +6,14 @@
 //     и событиям существовали, но к ним не было ни одной кнопки.
 //   • Если искать нечего — показываем понятный тост вместо тишины.
 
-function _navAnchorDate() {
+function _navAnchorDate(todayStr = null) {
     if (typeof expandedDayDateStr !== 'undefined' && expandedDayDateStr) return expandedDayDateStr;
-    return getLocalDateStr(currentBaseDate);
+    const weekStart = getLocalDateStr(currentBaseDate);
+    if (todayStr === null) todayStr = getLocalDateStr(new Date());
+    const weekEndDate = new Date(currentBaseDate);
+    weekEndDate.setDate(weekEndDate.getDate() + 6);
+    const weekEnd = getLocalDateStr(weekEndDate);
+    return (todayStr >= weekStart && todayStr <= weekEnd) ? todayStr : weekStart;
 }
 
 function computeNextNoteDate(currentDateStr) {

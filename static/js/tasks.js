@@ -220,7 +220,17 @@ function updateTaskRequest(task) {
         .then(() => {
             if (typeof refreshMiniCalEvents === 'function') refreshMiniCalEvents();
         })
-        .catch(e => console.error("updateTask failed", e));
+        .catch(async e => {
+            console.error("updateTask failed", e);
+            // UI уже показал новое состояние — возвращаем серверную правду.
+            if (typeof refreshTaskDates === 'function') {
+                try { await refreshTaskDates(); } catch (e2) { console.error(e2); }
+            }
+            if (typeof renderCalendar === 'function') renderCalendar();
+            if (typeof showUpdateNotification === 'function') {
+                showUpdateNotification('⚠️ Изменение заметки не сохранено');
+            }
+        });
 }
 
 function handleTaskDeleteClick(task) {

@@ -12,14 +12,16 @@ const _WEATHER_MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'ию
 
 const WEATHER_CITY_KEY = 'weatherCity';
 const WEATHER_CITY_PRESETS = [
-    { name: 'Севастополь', url: '' }
+    { name: 'Севастополь', url: '' },
+    { name: 'Москва', url: 'https://rp5.ru/Погода_в_Москве_(ВДНХ)' },
+    { name: 'Санкт-Петербург', url: 'https://rp5.ru/Погода_в_Санкт-Петербурге' }
 ];
 // Города, которые раньше были в списке пресетов. Если у пользователя
 // сохранился такой пресет, возвращаем Севастополь: произвольный город
 // теперь задаётся только ссылкой rp5.ru.
 const _LEGACY_PRESET_CITIES = new Set([
-    'Симферополь', 'Ялта', 'Керчь', 'Евпатория', 'Москва',
-    'Санкт-Петербург', 'Краснодар', 'Сочи', 'Ростов-на-Дону'
+    'Симферополь', 'Ялта', 'Керчь', 'Евпатория',
+    'Краснодар', 'Сочи', 'Ростов-на-Дону'
 ]);
 
 function getWeatherCity() {
@@ -28,7 +30,7 @@ function getWeatherCity() {
         if (raw && typeof raw.name === 'string' && raw.name.trim()) {
             const name = raw.name.trim().slice(0, 80);
             const url = typeof raw.url === 'string' ? raw.url : '';
-            if (url && _LEGACY_PRESET_CITIES.has(name)) {
+            if (url && !raw.custom && _LEGACY_PRESET_CITIES.has(name)) {
                 // Старый пресет из списка, которого больше нет в UI.
                 return { name: 'Севастополь', url: '' };
             }
@@ -39,7 +41,11 @@ function getWeatherCity() {
 }
 
 function saveWeatherCity(name, url) {
-    const city = { name: String(name || 'Севастополь').trim().slice(0, 80), url: String(url || '') };
+    const city = {
+        name: String(name || 'Севастополь').trim().slice(0, 80),
+        url: String(url || ''),
+        custom: !!url
+    };
     try { localStorage.setItem(WEATHER_CITY_KEY, JSON.stringify(city)); } catch (e) { /* ignore */ }
     _setWeatherCityLabel(city.name);
     return city;
@@ -177,8 +183,11 @@ function _weatherIsWide() {
 }
 
 function _weatherDayLabel(iso, index) {
-    if (index === 0) return 'Сегодня';
-    if (index === 1) return 'Завтра';
+    const today = new Date();
+    const todayStr = getLocalDateStr(today);
+    if (iso === todayStr) return 'Сегодня';
+    const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    if (iso === getLocalDateStr(tomorrow)) return 'Завтра';
     const d = new Date(iso + 'T00:00:00');
     return d.toLocaleDateString('ru-RU', { weekday: 'short' }).replace('.', '');
 }
@@ -224,7 +233,11 @@ function _weatherWindLabel(day, band) {
 function _weatherPrecipKind(condition) {
     const c = String(condition || '').toLowerCase();
     if (c.includes('тропическ')) return 'tropical';
-    if (c.includes('духот') || c.includes('пекло') || c.includes('гроза')) return 'heat';
+    if (c.includes('гроза')) {
+        // «Дождь, гроза» — это дождь; сухая гроза — духота.
+        return (c.includes('дождь') || c.includes('ливень')) ? 'rain' : 'heat';
+    }
+    if (c.includes('духот') || c.includes('пекло')) return 'heat';
     if (c.includes('ливень')) return 'shower';
     if (c.includes('морос')) return 'drizzle';
     if (c.includes('грибн')) return 'mushroom';
@@ -252,7 +265,7 @@ function _weatherVerdict(day) {
     const hot = temp >= 26;
     const windy = wind === 'Пронизывающий' || wind === 'Порывистый' || wind === 'Шквальный';
     const rainy = ['rain', 'shower', 'drizzle', 'mushroom', 'tropical', 'ice_rain', 'rain_snow', 'wet_snow'].includes(precip);
-    const snowy = ['snowfall', 'blizzard', 'dry_snow'].includes(precip);
+    const snowy = ['snowfall', 'blizzard', 'dry_snow', 'frost_clear'].includes(precip);
     const cloudy = precip === 'cloudy' || precip === 'other';
 
     let reason;

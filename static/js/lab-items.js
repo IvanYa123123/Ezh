@@ -2,6 +2,7 @@ let _labItemsCurrentSubject = null;
 let _labItemsCurrentGroup = null;
 let _labItemsCache = {};
 let _labItemsLoadFailed = false;
+let _labItemsMutationBusy = false;
 
 function _datesForSubject(subject) {
     const dates = [];
@@ -217,22 +218,29 @@ async function onLabItemRename(id, el) {
 }
 
 async function onAddLabItem() {
+    if (_labItemsMutationBusy) return;
     if (!_labItemsCurrentSubject || !_labItemsCurrentGroup) return;
+    _labItemsMutationBusy = true;
     try {
-        await apiAddLabItem(_labItemsCurrentGroup, _labItemsCurrentSubject);
-    } catch (e) {
-        console.error('[lab_items] add failed', e);
-        alert('Не удалось добавить');
-        return;
+        try {
+            await apiAddLabItem(_labItemsCurrentGroup, _labItemsCurrentSubject);
+        } catch (e) {
+            console.error('[lab_items] add failed', e);
+            alert('Не удалось добавить');
+            return;
+        }
+        await updateLabsCache();
+        await _reloadLabItems();
+        renderCharts();
+
+        if (typeof renderSuggestions === 'function') renderSuggestions(true);
+    } finally {
+        _labItemsMutationBusy = false;
     }
-    await updateLabsCache();
-    await _reloadLabItems();
-    renderCharts();
-    
-    if (typeof renderSuggestions === 'function') renderSuggestions(true);
 }
 
 async function onRemoveLastLabItem() {
+    if (_labItemsMutationBusy) return;
     if (!_labItemsCurrentSubject || !_labItemsCurrentGroup) return;
     const items = _labItemsCache[_labItemsCurrentSubject] || [];
     if (items.length === 0) return;
@@ -240,16 +248,21 @@ async function onRemoveLastLabItem() {
     const last = items[items.length - 1];
     if (!confirm(`Удалить последнюю запись — «${last.title}»?`)) return;
 
+    _labItemsMutationBusy = true;
     try {
-        await apiRemoveLastLabItem(_labItemsCurrentGroup, _labItemsCurrentSubject);
-    } catch (e) {
-        console.error('[lab_items] remove_last failed', e);
-        alert('Не удалось удалить');
-        return;
+        try {
+            await apiRemoveLastLabItem(_labItemsCurrentGroup, _labItemsCurrentSubject);
+        } catch (e) {
+            console.error('[lab_items] remove_last failed', e);
+            alert('Не удалось удалить');
+            return;
+        }
+        await updateLabsCache();
+        await _reloadLabItems();
+        renderCharts();
+
+        if (typeof renderSuggestions === 'function') renderSuggestions(true);
+    } finally {
+        _labItemsMutationBusy = false;
     }
-    await updateLabsCache();
-    await _reloadLabItems();
-    renderCharts();
-    
-    if (typeof renderSuggestions === 'function') renderSuggestions(true);
 }

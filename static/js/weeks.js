@@ -182,6 +182,7 @@ function goToToday() {
     if (typeof _verticalDayOffset !== 'undefined') _verticalDayOffset = null;
     renderCalendar();
     if (typeof refreshMiniCalendar === 'function') refreshMiniCalendar();
+    if (typeof weatherToday === 'function') weatherToday();
 }
 
 function changeWeek(offset) {

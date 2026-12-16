@@ -306,17 +306,19 @@ function ezhJump() {
     wrap.classList.add('ezh-jumping');
 
     const clear = () => wrap.classList.remove('ezh-jumping');
-    wrap.addEventListener('animationend', function onEnd(e) {
+    const onEnd = (e) => {
         if (e.animationName === 'ezhJump') {
             wrap.removeEventListener('animationend', onEnd);
             clear();
         }
-    });
+    };
+    wrap.addEventListener('animationend', onEnd);
 
     // Страховка: если браузер почему-то не сгенерировал animationend
     // (например, prefers-reduced-motion отключил анимацию), всё равно
     // снимаем класс, чтобы следующее нажатие сработало.
     setTimeout(() => {
+        wrap.removeEventListener('animationend', onEnd);
         if (wrap.classList.contains('ezh-jumping')) {
             wrap.classList.remove('ezh-jumping');
         }

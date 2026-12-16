@@ -91,6 +91,7 @@ function renderMiniCalendar() {
         const noteTone = sev === 'red' ? 'note-hard'
             : sev === 'orange' ? 'note-mid'
             : sev === 'green' ? 'note-easy'
+            : sev === 'completed' ? 'note-done'
             : noteN >= 3 ? 'note-hard' : noteN === 2 ? 'note-mid' : 'note-easy';
         for (let i = 0; i < noteN; i++) {
             dots += `<span class="mini-cal-dot mini-cal-dot-task ${noteTone}" title="Заметки: ${noteN}"></span>`;
@@ -109,14 +110,24 @@ function renderMiniCalendar() {
 // Кнопки мини-календаря листают основную сетку на месяц, а не на
 // 28 дней: иначе «следующий месяц» мог остаться в том же месяце
 // (2 марта + 4 недели = 30 марта).
-function _miniCalShiftMonth(delta) {
-    const expandedIdx = (typeof _expandedDayIndex === 'function') ? _expandedDayIndex() : null;
-    const base = new Date(currentBaseDate);
+function _miniCalTargetBase(baseDate, delta) {
+    const base = new Date(baseDate);
     const day = Math.min(base.getDate(), 28);
     let target = new Date(base.getFullYear(), base.getMonth() + delta, day);
     // Понедельник недели, в которую попадает выбранное число месяца.
     const dow = target.getDay() === 0 ? 6 : target.getDay() - 1;
     target.setDate(target.getDate() - dow);
+    // Если понедельник оказался в соседнем месяце, берём следующую неделю.
+    const requested = new Date(base.getFullYear(), base.getMonth() + delta, 1);
+    if (target.getMonth() !== requested.getMonth() || target.getFullYear() !== requested.getFullYear()) {
+        target.setDate(target.getDate() + 7);
+    }
+    return target;
+}
+
+function _miniCalShiftMonth(delta) {
+    const expandedIdx = (typeof _expandedDayIndex === 'function') ? _expandedDayIndex() : null;
+    const target = _miniCalTargetBase(currentBaseDate, delta);
     currentBaseDate = target;
     if (typeof _restoreExpandedDay === 'function') _restoreExpandedDay(expandedIdx);
     if (typeof _verticalDayOffset !== 'undefined') _verticalDayOffset = null;

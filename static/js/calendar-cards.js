@@ -164,9 +164,10 @@ function _renderPairCard(item) {
         : 'border-left: 3px solid var(--accent);';
 
     return `
-        <div class="schedule-item shadow-sm${_pairIsNow(item) ? ' pair-current' : ''}" style="${customStyle}">
+        <div class="schedule-item shadow-sm${_pairIsNow(item) ? ' pair-current' : ''}"${item.n ? ` data-pair-n="${Number(item.n)}"` : ''} style="${customStyle}">
             <div class="schedule-item-top">
                 <span class="schedule-item-time">
+                    ${item.n ? `<span class="pair-num-badge" title="Номер пары">${Number(item.n)}</span>` : ''}
                     <strong class="text-primary">${escapeHtml(item.time_range || '')}</strong>
                     ${_pairIsNow(item) ? '<span class="pair-now-badge">сейчас</span>' : ''}
                     ${editIconHtml}

@@ -73,6 +73,7 @@ function addSavedRoom(slug, name) {
     }
     renderRoomsSection();
     loadRoomSchedules(false);
+    if (typeof refreshRoomOccupancy === 'function') refreshRoomOccupancy(false);
 }
 
 function removeSavedRoom(slug) {
@@ -85,8 +86,10 @@ function removeSavedRoom(slug) {
     delete roomSchedules[slug];
     delete roomLoading[slug];
     delete roomErrors[slug];
+    if (typeof _roomOccClearCache === 'function') _roomOccClearCache(slug);
     renderRoomsSection();
     renderRoomToggles();
+    if (typeof renderRoomOccupancy === 'function') renderRoomOccupancy();
 }
 
 function _cleanRoomFolderName(value) {
@@ -169,16 +172,24 @@ function renderRoomToggles() {
 
 // Номер учебной недели для даты из главного календаря (неделя начинается с понедельника).
 function _academicWeekForDate(date) {
-    const d = new Date(date);
-    const year = d.getMonth() >= 8 ? d.getFullYear() : d.getFullYear() - 1;
-    const sep1 = new Date(year, 8, 1);
-    const monday = new Date(sep1);
+    const day = new Date(date);
+    day.setHours(0, 0, 0, 0);
+    // Неделя 1 — понедельник недели, содержащей 1 сентября. В августе
+    // этот понедельник уже может относиться к новому учебному году.
+    let year = day.getFullYear();
+    let sep1 = new Date(year, 8, 1);
+    let monday = new Date(sep1);
     monday.setDate(sep1.getDate() - ((sep1.getDay() + 6) % 7));
     monday.setHours(0, 0, 0, 0);
-    const day = new Date(d);
-    day.setHours(0, 0, 0, 0);
+    if (monday > day) {
+        year -= 1;
+        sep1 = new Date(year, 8, 1);
+        monday = new Date(sep1);
+        monday.setDate(sep1.getDate() - ((sep1.getDay() + 6) % 7));
+        monday.setHours(0, 0, 0, 0);
+    }
     const diff = Math.round((day - monday) / 86400000);
-    return Math.max(1, Math.floor(diff / 7) + 1);
+    return Math.min(52, Math.max(1, Math.floor(diff / 7) + 1));
 }
 
 function _normTeacherName(value) {
@@ -240,6 +251,7 @@ function _renderRoomDays(data) {
             return `
             <div class="teacher-pair-card room-pair-card${mine ? ' room-pair-mine' : ''}">
                 <div class="teacher-pair-head">
+                    ${p.n ? `<span class="pair-num-badge" title="Номер пары">${Number(p.n)}</span>` : ''}
                     <span class="room-pair-time">${escapeHtml(p.time || '')}</span>
                     ${p.type ? `<span class="room-pair-type">${escapeHtml(p.type)}</span>` : ''}
                     ${mine ? '<span class="room-pair-me">вы</span>' : ''}
@@ -265,13 +277,16 @@ function _renderRoomCard(room) {
     let body;
     if (roomLoading[room.slug]) {
         body = '<div class="weather-loading">Загрузка расписания…</div>';
-    } else if (roomErrors[room.slug] || !data) {
+    } else if (!data) {
         body = `<div class="room-empty">
             <div class="small text-muted mb-2">Не удалось загрузить расписание</div>
             <button class="btn btn-sm btn-outline-secondary" onclick="loadRoomSchedules(true)">Повторить</button>
         </div>`;
     } else {
         body = _renderRoomDays(data);
+        if (roomErrors[room.slug]) {
+            body = '<div class="small text-muted px-1 pb-1">Не удалось обновить — показаны сохранённые данные.</div>' + body;
+        }
     }
     const categoryBadge = room.category
         ? `<span class="room-category-badge">📁 ${escapeHtml(room.category)}</span>`
@@ -362,6 +377,7 @@ function renderRoomsSection() {
 async function refreshRoomCard(slug) {
     if (!slug) return;
     const week = _academicWeekForDate(currentBaseDate);
+    if (roomSchedules[slug] && roomSchedules[slug].week !== week) delete roomSchedules[slug];
     roomLoading[slug] = true;
     roomErrors[slug] = false;
     renderRoomsSection();
@@ -371,6 +387,7 @@ async function refreshRoomCard(slug) {
         roomSchedules[slug] = data;
     } catch (e) {
         console.error('room schedule refresh:', slug, e);
+        if (roomSchedules[slug] && roomSchedules[slug].week !== week) delete roomSchedules[slug];
         roomErrors[slug] = true;
     } finally {
         roomLoading[slug] = false;
@@ -387,6 +404,7 @@ async function loadRoomSchedules(force) {
     const week = _academicWeekForDate(currentBaseDate);
     await Promise.all(slugs.map(async slug => {
         if (!force && roomSchedules[slug] && roomSchedules[slug].week === week) return;
+        if (roomSchedules[slug] && roomSchedules[slug].week !== week) delete roomSchedules[slug];
         roomLoading[slug] = true;
         roomErrors[slug] = false;
         renderRoomsSection();
@@ -396,6 +414,7 @@ async function loadRoomSchedules(force) {
             roomSchedules[slug] = data;
         } catch (e) {
             console.error('room schedule:', slug, e);
+            if (roomSchedules[slug] && roomSchedules[slug].week !== week) delete roomSchedules[slug];
             roomErrors[slug] = true;
         } finally {
             roomLoading[slug] = false;
@@ -417,9 +436,13 @@ function refreshRoomSchedules() {
 
 function switchTeacherMainTab(tab) {
     localStorage.setItem('teacherMainTab', tab === 'room' ? 'room' : 'teachers');
+    if (tab !== 'room' && typeof showTeachersSection !== 'undefined' && !showTeachersSection) {
+        showTeachersSection = true;
+        localStorage.setItem('showTeachersSection', 'true');
+    }
     const teachersSection = document.getElementById('teachersSection');
     const roomSection = document.getElementById('roomSection');
-    if (teachersSection) teachersSection.style.display = tab === 'room' ? 'none' : '';
+    if (teachersSection) teachersSection.style.display = tab === 'room' || !showTeachersSection ? 'none' : '';
     if (roomSection) roomSection.style.display = tab === 'room' && showWidgetRoom ? '' : 'none';
     if (tab === 'room') {
         renderRoomsSection();
@@ -441,7 +464,9 @@ function initRoomsSection() {
     const roomSection = document.getElementById('roomSection');
     const tab = localStorage.getItem('teacherMainTab') || 'teachers';
     const showRoom = tab === 'room' && showWidgetRoom;
-    if (teachersSection) teachersSection.style.display = showRoom ? 'none' : '';
+    if (teachersSection) {
+        teachersSection.style.display = (showRoom || !showTeachersSection) ? 'none' : '';
+    }
     if (roomSection) roomSection.style.display = showRoom ? '' : 'none';
     if (showRoom) loadRoomSchedules(false);
 }

@@ -868,6 +868,12 @@ body {
 .friend-drag-handle { cursor: grab; user-select: none; color: var(--border-color); margin-right: 6px; font-weight: bold; letter-spacing: -2px; font-size: 1.1em; }
 .friend-drag-handle:active { cursor: grabbing; }
 .friend-drag-handle:hover { color: var(--accent); }
+.teacher-wrapper { transition: opacity 0.15s, border-color 0.15s; }
+.teacher-wrapper.dragging { opacity: 0.35; }
+.teacher-wrapper.drag-over { outline: 2px dashed var(--status-orange); background-color: var(--accent-soft); }
+.teacher-drag-handle { cursor: grab; user-select: none; color: var(--border-color); margin-right: 6px; font-weight: bold; letter-spacing: -2px; font-size: 1.1em; }
+.teacher-drag-handle:active { cursor: grabbing; }
+.teacher-drag-handle:hover { color: var(--accent); }
 .friend-header-row { display: flex; align-items: center; }
 
 #globalLoader {
@@ -1116,6 +1122,7 @@ body {
 .mini-cal-dot-task.note-easy { background: #22c55e; }
 .mini-cal-dot-task.note-mid  { background: #f59e0b; }
 .mini-cal-dot-task.note-hard { background: #ef4444; }
+.mini-cal-dot-task.note-done { background: #94a3b8; }
 
 .mini-cal-day.mini-cal-today .mini-cal-dot-task,
 .mini-cal-day.mini-cal-today .mini-cal-dot-class,

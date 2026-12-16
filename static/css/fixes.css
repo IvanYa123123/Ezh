@@ -48,6 +48,37 @@
     align-items: stretch;
 }
 
+/* Календарь занимает всю ширину основной колонки, как горизонтальные
+   виджеты под ним. Стрелки выносим из потока, чтобы не сужали сетку. */
+.calendar-nav-row {
+    position: relative;
+}
+.calendar-nav-row .calendar-grid {
+    width: 100%;
+    min-width: 0;
+    flex: 1 1 100%;
+}
+.calendar-nav-row .nav-side {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 3;
+}
+.calendar-nav-row .nav-side:first-child { left: -30px; }
+/* Правую стрелку выносим чуть дальше, чтобы она не ложилась на карточки. */
+.calendar-nav-row .nav-side:last-child  { right: -38px; }
+
+@media (max-width: 991.98px) {
+    .calendar-nav-row .nav-side {
+        position: static;
+        transform: none;
+    }
+    .calendar-nav-row .calendar-grid {
+        width: auto;
+        flex: 1 1 auto;
+    }
+}
+
 .day-col {
     padding: 8px;
     min-width: 0;
@@ -497,10 +528,10 @@ body.widget-dragging .mini-cal-events {
 .schedule-item {
     border-left: 3px solid var(--accent);
     background: var(--bg-surface-soft);
-    padding: 5px 6px;
-    margin-bottom: 5px;
-    font-size: 12px;
-    line-height: 1.28;
+    padding: 3px 5px;
+    margin-bottom: 3px;
+    font-size: 11.5px;
+    line-height: 1.2;
     border-radius: 0 6px 6px 0;
     overflow: hidden;
 }
@@ -508,10 +539,14 @@ body.widget-dragging .mini-cal-events {
 .schedule-item-top {
     display: flex;
     justify-content: flex-start;
-    align-items: baseline;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin-bottom: 3px;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: nowrap;
+    margin-bottom: 1px;
+}
+.schedule-item-top .add-task-btn {
+    margin-left: auto;
+    font-size: 0.65em;
 }
 
 .schedule-item-time {
@@ -535,36 +570,36 @@ body.widget-dragging .mini-cal-events {
 .schedule-item-edit:hover { opacity: 1; }
 
 .schedule-item-badge {
-    display: block;
-    margin-bottom: 3px;
+    display: inline-block;
+    margin: 0 4px 0 0;
     line-height: 1;
+    vertical-align: middle;
 }
 
 .schedule-item-title {
-    display: block;
+    display: inline;
     font-size: 11px;
-    line-height: 1.3;
+    line-height: 1.22;
     overflow-wrap: break-word;
     word-break: normal;
     hyphens: none;
-    margin-bottom: 2px;
 }
 
 .schedule-item-teacher,
 .schedule-item-location {
     display: block;
-    font-size: 0.78em;
-    line-height: 1.2;
+    font-size: 0.75em;
+    line-height: 1.15;
     color: var(--text-muted);
     overflow-wrap: break-word;
     word-break: normal;
 }
-.schedule-item-teacher { margin-top: 2px; }
+.schedule-item-teacher { margin-top: 3px; }
 
 .schedule-item-footer {
     display: block;
     text-align: left;
-    margin-top: 3px;
+    margin-top: 1px;
 }
 .schedule-item-footer:empty { display: none; }
 
@@ -1631,6 +1666,22 @@ body.widget-dragging #teachersSection:not(.is-vertical) #teachersCalendarsContai
     overflow-y: visible;
 }
 
+/* Заголовок предмета один раз на страницу предложений */
+.suggestion-subject-header {
+    font-weight: 700;
+    font-size: 0.9em;
+    color: var(--text-primary);
+    padding-bottom: 5px;
+    margin: 0 0 8px;
+    border-bottom: 1px solid var(--border-color);
+    overflow-wrap: anywhere;
+}
+
+.widget-card.is-horizontal .suggestion-subject-header {
+    grid-column: 1 / -1;
+    margin-bottom: 0;
+}
+
 /* Карточка */
 .suggestion-card {
     display: flex;
@@ -1989,6 +2040,22 @@ body.widget-dragging #teachersSection:not(.is-vertical) #teachersCalendarsContai
 
 .main-column {
     margin-top: 15px !important; 
+}
+
+/* На широких экранах отдаём календарю больше места: колонки дней шире,
+   карточки пар реже переносятся, за счёт этого меньше высота. */
+@media (min-width: 1400px) {
+    .row > .main-column {
+        flex: 1 1 0%;
+        width: auto;
+        max-width: none;
+    }
+    .row > .sidebar-column {
+        flex: 0 0 340px;
+        width: 340px;
+        max-width: 340px;
+        padding-left: 24px;
+    }
 }
 /* ============================================================
    АНИМАЦИЯ РАСКРЫТИЯ ПАР ДРУЗЕЙ
@@ -2387,6 +2454,7 @@ body.widget-dragging #teachersSection:not(.is-vertical) #teachersCalendarsContai
     line-height: 1.5;
     outline: none;
     overflow-wrap: anywhere;
+    white-space: pre-wrap;
 }
 .note-editor:focus {
     border-color: var(--accent);
@@ -2480,6 +2548,66 @@ body.widget-dragging #teachersSection:not(.is-vertical) #teachersCalendarsContai
     line-height: 1.5;
     vertical-align: middle;
     animation: pairNowPulse 2s ease-in-out infinite;
+}
+.pair-row-spacer {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    pointer-events: none;
+}
+.pair-add-slot {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 4px;
+    border: 1px dashed var(--border-color);
+    border-left: 3px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    opacity: 0.5;
+    cursor: pointer;
+    pointer-events: auto;
+    font-size: 18px;
+    line-height: 1;
+}
+.pair-add-num {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    margin-right: 0;
+}
+.pair-add-plus {
+    font-size: 16px;
+    opacity: 0.7;
+}
+.pair-add-slot:hover,
+.pair-add-slot:focus-visible {
+    opacity: 0.9;
+    border-color: var(--accent-border);
+    background: var(--bg-hover);
+    color: var(--accent);
+    outline: none;
+}
+.pair-num-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 17px;
+    height: 17px;
+    margin-right: 4px;
+    padding: 0 3px;
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+    font-size: 0.62em;
+    font-weight: 700;
+    line-height: 1;
+    vertical-align: middle;
+    white-space: nowrap;
 }
 @keyframes pairNowPulse {
     0%, 100% { opacity: 1; }
@@ -2915,7 +3043,7 @@ body.role-student .teacher-only-widget,
 body.role-student .teacher-setting-row { display: none !important; }
 .teaching-load-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   text-align: center;
   padding: 2px 0 4px;
@@ -3042,8 +3170,10 @@ body.role-student .teacher-setting-row { display: none !important; }
 .friends-list-wrapper > .friends-nav-prev { left: 0; }
 .friends-list-wrapper > .friends-nav-next { right: 0; }
 .friends-list-wrapper > .friends-nav-btn .nav-arrow {
-  padding: 0 10px;
+  padding: 0 15px;
   line-height: 1;
+  font-size: 2rem;
+  color: var(--border-color);
 }
 [data-draggable-section].is-vertical .friends-list-wrapper {
   padding-left: 0;
@@ -3061,5 +3191,200 @@ body.role-student .teacher-setting-row { display: none !important; }
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Посещаемость и точечное обновление Pro-предмета */
+.moodle-seg-refresh {
+  padding: 0 6px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+.pro-attendance-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  margin-bottom: 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  color: var(--text-primary);
+  text-decoration: none;
+  background: var(--bg-surface-alt);
+  transition: border-color .15s, background .15s;
+}
+.pro-attendance-row:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.pro-attendance-course {
+  font-size: 0.78em;
+  color: var(--text-muted);
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pro-attendance-name {
+  font-size: 0.85em;
+  font-weight: 600;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.pro-attendance-arrow { color: var(--accent); flex: 0 0 auto; }
+.auto-attendance-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 6px 0 0;
+  font-size: 0.72em;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.auto-attendance-switch .form-check-input {
+  margin: 0;
+  width: 2em;
+  height: 1.1em;
+  cursor: pointer;
+}
+
+/* Переключатель знаменателя в «Темпе сдачи лаб» */
+.pacing-mode-switch {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 2px 4px 6px;
+  font-size: 0.72em;
+  color: var(--text-muted);
+}
+.pacing-mode-switch .form-check {
+  padding-left: 0;
+  min-height: auto;
+}
+.pacing-mode-switch .form-check-input {
+  cursor: pointer;
+  width: 2em;
+  height: 1.1em;
+  margin-left: 0 !important;
+  margin-top: 0;
+}
+
+/* Стрелки разделов — без круга, как у главного календаря */
+.friends-list-wrapper > .friends-nav-btn {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.friends-list-wrapper > .friends-nav-btn .nav-arrow {
+  width: auto;
+  height: auto;
+  padding: 0 15px;
+  display: block;
+  border-radius: 0;
+  line-height: 1;
+  transition: color .18s ease;
+}
+.friends-list-wrapper > .friends-nav-btn .nav-arrow:hover {
+  background: none;
+  color: var(--accent);
+}
+.friends-list-wrapper > .friends-nav-btn .nav-arrow:focus {
+  outline: none;
+}
+.friends-list-wrapper > .friends-nav-btn .nav-arrow:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* Подсветка настройки, найденной через глобальный поиск */
+.search-target-flash {
+  animation: searchTargetFlash 1.5s ease;
+  border-radius: 10px;
+}
+@keyframes searchTargetFlash {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+  25%, 75% { box-shadow: 0 0 0 3px rgba(16, 185, 129, .45); }
+}
+
+/* Главный календарь без воскресенья */
+.calendar-grid.hide-sunday {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+/* Модалка выбора роли: затемняем и размываем фон. */
+body.role-modal-open .modal-backdrop.show {
+  background-color: rgba(15, 23, 42, 0.35);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+/* ============================================================
+   Виджет «Занятость аудиторий» (режим преподавателя)
+   ============================================================ */
+.room-occupancy-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 2px 0;
+}
+.room-occupancy-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    background: var(--bg-surface-2, var(--bg-surface, #fff));
+    font-size: .82em;
+}
+.room-occupancy-name {
+    flex: 0 0 auto;
+    font-weight: 800;
+    white-space: nowrap;
+}
+.room-occupancy-status {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: 700;
+    text-align: right;
+    line-height: 1.2;
+    white-space: normal;
+}
+.room-occupancy-free { color: #15803d; }
+.room-occupancy-own { color: #15803d; }
+.room-occupancy-busy { color: #b45309; }
+.room-occupancy-full { color: #b91c1c; }
+.room-occupancy-loading,
+.room-occupancy-error { color: var(--text-muted, #64748b); }
+.room-occupancy-empty { text-align: center; padding: 6px 2px; }
+.room-occupancy-remove {
+    flex: 0 0 auto;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted, #64748b);
+    font-size: 1.15em;
+    line-height: 1;
+    padding: 0 2px;
+    cursor: pointer;
+}
+.room-occupancy-remove:hover { color: #b91c1c; }
+.widget-card.is-horizontal .room-occupancy-body {
+    flex-direction: row;
+    flex-wrap: wrap;
+}
+.widget-card.is-horizontal .room-occupancy-row {
+    flex: 0 1 auto;
+    min-width: 220px;
+}
+
 
 

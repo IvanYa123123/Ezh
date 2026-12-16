@@ -38,9 +38,45 @@ function isTeacherRole() {
     return getEzhRole() === 'teacher';
 }
 
+async function _switchRoleDynamically(role) {
+    localStorage.setItem(EZH_ROLE_KEY, role);
+    if (typeof bootstrap !== 'undefined') {
+        ['roleSelectModal', 'roleTeacherModal'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) bootstrap.Modal.getOrCreateInstance(el).hide();
+        });
+    }
+    applyUserRole();
+
+    if (typeof cachedSchedule !== 'undefined') cachedSchedule = [];
+    if (typeof customScheduleItems !== 'undefined') customScheduleItems = [];
+
+    if (role === 'student') {
+        const savedGroup = localStorage.getItem('savedGroup');
+        const savedSubgroup = localStorage.getItem('savedSubgroup') || '0';
+        const groupSelect = document.getElementById('groupSelect');
+        const subgroupSelect = document.getElementById('subgroupSelect');
+        if (savedGroup && groupSelect) {
+            groupSelect.value = savedGroup;
+            if (subgroupSelect) subgroupSelect.value = savedSubgroup;
+        }
+        if (typeof updateGroupDisplay === 'function') updateGroupDisplay();
+    }
+
+    if (typeof renderCalendar === 'function') renderCalendar();
+    if (typeof fetchSemesterData === 'function') {
+        try { await fetchSemesterData(); } catch (e) { console.error('[role] schedule switch failed', e); }
+    }
+    if (role === 'student' && typeof fetchFriends === 'function') {
+        try { await fetchFriends(); } catch (e) { console.error('[role] friends reload failed', e); }
+    }
+}
+
 function chooseUserRole(role) {
     if (role === 'teacher') { openTeacherRolePicker(); return; }
     if (role !== 'student') return;
+    const hadRole = !!getEzhRole();
+    if (hadRole) { _switchRoleDynamically('student'); return; }
     localStorage.setItem(EZH_ROLE_KEY, role);
     const modalEl = document.getElementById('roleSelectModal');
     if (modalEl && typeof bootstrap !== 'undefined') {
@@ -90,8 +126,15 @@ async function openTeacherRolePicker() {
             .sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ru'));
     } catch (e) {
         console.error('[role] teachers load failed', e);
-        _roleTeachers = [];
+        _roleTeachers = null;
         if (hint) hint.textContent = 'Не удалось загрузить список. Проверьте соединение.';
+        const list = document.getElementById('roleTeacherList');
+        if (list) {
+            list.innerHTML = '<div class="text-center py-3">' +
+                '<button type="button" class="btn btn-sm btn-outline-primary fw-bold" ' +
+                'onclick="openTeacherRolePicker()">Повторить</button></div>';
+        }
+        return;
     }
     renderRoleTeachers('');
 }
@@ -145,14 +188,17 @@ function selectRoleTeacher(slug, name, btn) {
 function confirmTeacherRole() {
     if (!_roleTeacherSelected || !_roleTeacherSelected.slug) return;
     saveEzhTeacher(_roleTeacherSelected.slug, _roleTeacherSelected.name);
+    if (getEzhRole()) { _switchRoleDynamically('teacher'); return; }
     localStorage.setItem(EZH_ROLE_KEY, 'teacher');
     location.reload();
 }
 
 function changeUserRole() {
-    if (!confirm('Сменить режим работы? Страница будет перезагружена.')) return;
-    localStorage.removeItem(EZH_ROLE_KEY);
-    location.reload();
+    if (!confirm('Сменить режим работы? Календарь обновится автоматически.')) return;
+    const el = document.getElementById('roleSelectModal');
+    if (el && typeof bootstrap !== 'undefined') {
+        bootstrap.Modal.getOrCreateInstance(el).show();
+    }
 }
 
 function _setHidden(id, hidden) {
@@ -240,7 +286,9 @@ function applyUserRole() {
         const teacherInput = document.getElementById('teacherAddInput');
         if (teacherInput) teacherInput.placeholder = 'Фамилия, имя или отчество коллеги';
 
-        if (typeof showTeachersSection !== 'undefined') showTeachersSection = true;
+        if (typeof showTeachersSection !== 'undefined' && localStorage.getItem('showTeachersSection') === null) {
+            showTeachersSection = true;
+        }
         if (typeof separateFriendsTeachers !== 'undefined') separateFriendsTeachers = true;
         if (typeof friendsTeachersTab !== 'undefined') friendsTeachersTab = 'teachers';
         if (typeof applyFriendsTeachersVisibility === 'function') {
@@ -254,13 +302,53 @@ function applyUserRole() {
         if (roomToTeachers) roomToTeachers.style.display = '';
         _setHidden('roomSection', false);
     } else {
+        _setHidden('groupSettingsGroup', false);
+        _setHidden('friendsSection', false);
         _setHidden('widgetLabsCard', false);
         _setHidden('widgetPacingCard', false);
         _setHidden('widgetSuggestionsCard', false);
         _setHidden('app-mode-badge', false);
         _setHidden('roomSection', true);
+
+        const friendsRow = document.getElementById('settingsToggleFriendsSection');
+        if (friendsRow) {
+            const row = friendsRow.closest('label');
+            if (row) row.style.display = '';
+        }
+        const separateRow = document.getElementById('settingsToggleSeparateFriendsTeachers');
+        if (separateRow) {
+            const row = separateRow.closest('label');
+            if (row) row.style.display = '';
+        }
+
+        if (typeof separateFriendsTeachers !== 'undefined') {
+            separateFriendsTeachers = localStorage.getItem('separateFriendsTeachers') === 'true';
+        }
+        if (typeof friendsTeachersTab !== 'undefined') {
+            friendsTeachersTab = localStorage.getItem('friendsTeachersTab') || 'friends';
+        }
+        if (typeof showFriendsSection !== 'undefined') {
+            showFriendsSection = localStorage.getItem('showFriendsSection') !== 'false';
+        }
+        if (typeof showTeachersSection !== 'undefined') {
+            showTeachersSection = localStorage.getItem('showTeachersSection') !== 'false';
+        }
+        if (typeof applyFriendsTeachersVisibility === 'function') {
+            try { applyFriendsTeachersVisibility(); } catch (e) { console.error(e); }
+        }
+
+        document.querySelectorAll('button[onclick="showAddTeacherModal()"]').forEach(btn => {
+            btn.textContent = '+ Добавить преподавателя';
+        });
+        const addTeacherTitle = document.querySelector('#addTeacherModal .modal-title');
+        if (addTeacherTitle) addTeacherTitle.textContent = '🎓 Добавить преподавателя';
+        const teacherInput = document.getElementById('teacherAddInput');
+        if (teacherInput) teacherInput.placeholder = 'Фамилия, имя или отчество преподавателя';
+
         const switchToRoom = document.getElementById('switchTabToRoomBtn');
         if (switchToRoom) switchToRoom.style.display = 'none';
+        const roomToTeachers = document.getElementById('switchRoomToTeachersBtn');
+        if (roomToTeachers) roomToTeachers.style.display = 'none';
     }
 
     if (typeof applyWidgetVisibility === 'function') {
@@ -273,6 +361,16 @@ function applyUserRole() {
 
 document.addEventListener('DOMContentLoaded', function () {
     const role = getEzhRole();
+
+    const roleModalEl = document.getElementById('roleSelectModal');
+    if (roleModalEl) {
+        roleModalEl.addEventListener('show.bs.modal', function () {
+            document.body.classList.add('role-modal-open');
+        });
+        roleModalEl.addEventListener('hidden.bs.modal', function () {
+            document.body.classList.remove('role-modal-open');
+        });
+    }
 
     // Отмена выбора ФИО возвращает к выбору роли.
     const teacherModalEl = document.getElementById('roleTeacherModal');

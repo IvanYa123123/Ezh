@@ -3,15 +3,23 @@
 let teachersAllList = null;
 let trackedTeachers = [];
 let teacherSchedulesCache = {};
-let visibleTeachers = new Set(
-    JSON.parse(localStorage.getItem('visibleTeachers') || '[]')
-);
+function _loadVisibleTeachers() {
+    try {
+        const parsed = JSON.parse(localStorage.getItem('visibleTeachers') || '[]');
+        return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch (e) {
+        console.error('[teachers] visibleTeachers parse failed', e);
+        return new Set();
+    }
+}
+let visibleTeachers = _loadVisibleTeachers();
 let _teacherInitDone = false;
 
 let _verticalTeacherIndex = 0;
 
 let _teachersOrderOverride = null;
 let _teachersGeneration = 0;
+let draggingTeacherId = null;
 
 function loadTeachersOrder() {
     if (Array.isArray(_teachersOrderOverride)) return _teachersOrderOverride.slice();
@@ -189,16 +197,20 @@ async function fetchTrackedTeachers() {
     const myGen = ++_teachersGeneration;
 
     let list = [];
+    let failed = false;
     try {
         const resp = await apiFetch('/api/tracked_teachers');
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         list = await resp.json();
     } catch (e) {
         console.error('[teachers] load tracked failed', e);
+        failed = true;
         list = [];
     }
 
     if (myGen !== _teachersGeneration) return;
+    // Сетевой сбой не должен стирать уже показанный список.
+    if (failed) return;
 
     trackedTeachers = Array.isArray(list) ? list : [];
     applyTeachersOrder();
@@ -221,7 +233,7 @@ async function fetchAllTeacherSchedules() {
     await Promise.all(promises);
 }
 
-async function loadTeacherSchedule(slug, force) {
+async function loadTeacherSchedule(slug, force, throwOnError = false) {
     if (teacherSchedulesCache[slug] && !force) return teacherSchedulesCache[slug];
     try {
         const url = '/api/teacher_schedule?slug=' + encodeURIComponent(slug) + (force ? '&force=1' : '');
@@ -232,12 +244,10 @@ async function loadTeacherSchedule(slug, force) {
         return teacherSchedulesCache[slug];
     } catch (e) {
         console.error('[teachers] schedule load failed', slug, e);
-        // При 429 пустой результат НЕ кэшируем — иначе преподаватель
-        // «залипнет» пустым до перезагрузки страницы.
-        if (e.status !== 429) {
-            teacherSchedulesCache[slug] = [];
-        }
-        return [];
+        if (throwOnError) throw e;
+        // Ошибку не кэшируем: иначе карточка коллеги останется пустой
+        // до перезагрузки. Если раньше был успешный ответ — показываем его.
+        return teacherSchedulesCache[slug] || [];
     }
 }
 
@@ -736,10 +746,46 @@ function renderTeachersCalendars() {
         const wrapper = document.createElement('div');
         wrapper.className = 'teacher-wrapper bg-white rounded shadow-sm px-2 pb-2 pt-1';
         wrapper.dataset.teacherId = t.id;
+        wrapper.draggable = true;
+
+        wrapper.addEventListener('dragstart', (e) => {
+            draggingTeacherId = t.id;
+            wrapper.classList.add('dragging');
+            e.dataTransfer.effectAllowed = 'move';
+            try { e.dataTransfer.setData('text/plain', 'teacher:' + t.id); } catch (err) {}
+        });
+        wrapper.addEventListener('dragend', () => {
+            wrapper.classList.remove('dragging');
+            document.querySelectorAll('.teacher-wrapper').forEach(w => w.classList.remove('drag-over'));
+            draggingTeacherId = null;
+        });
+        wrapper.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            if (draggingTeacherId !== null && draggingTeacherId !== t.id) {
+                wrapper.classList.add('drag-over');
+            }
+        });
+        wrapper.addEventListener('dragleave', () => wrapper.classList.remove('drag-over'));
+        wrapper.addEventListener('drop', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            wrapper.classList.remove('drag-over');
+            if (draggingTeacherId === null || draggingTeacherId === t.id) return;
+            const fromIdx = trackedTeachers.findIndex(x => x.id === draggingTeacherId);
+            const toIdx = trackedTeachers.findIndex(x => x.id === t.id);
+            if (fromIdx === -1 || toIdx === -1) return;
+            const [moved] = trackedTeachers.splice(fromIdx, 1);
+            if (fromIdx < toIdx) toIdx--;
+            trackedTeachers.splice(toIdx, 0, moved);
+            saveTeachersOrder();
+            draggingTeacherId = null;
+            renderTeachersCalendars();
+        });
 
         const header = document.createElement('div');
         header.className = 'fw-bold text-primary mb-2 ps-1 pt-1 teacher-header-row d-flex align-items-center';
         header.innerHTML = `
+            <span class="teacher-drag-handle" title="Перетащите, чтобы изменить порядок">⋮⋮</span>
             <span class="flex-grow-1">🎓 ${escapeHtml(t.name)}</span>
             <button class="btn btn-sm btn-link text-primary p-0 me-2 text-decoration-none"
                     onclick="teacherRefresh('${escapeJsString(t.slug)}')"
@@ -793,6 +839,7 @@ function renderTeachersCalendars() {
                     html += `
                         <div class="teacher-pair-card" onclick="toggleTeacherPairDetails(this)" title="Показать/скрыть подробности">
                             <div class="teacher-pair-head">
+                                ${p.n ? `<span class="pair-num-badge" title="Номер пары">${Number(p.n)}</span>` : ''}
                                 <strong class="text-primary">${escapeHtml(p.time_range)}</strong>${badge}
                                 <span class="teacher-pair-toggle">▼</span>
                             </div>
@@ -816,7 +863,14 @@ function renderTeachersCalendars() {
 }
 
 async function teacherRefresh(slug) {
-    await loadTeacherSchedule(slug, true);
+    try {
+        await loadTeacherSchedule(slug, true, true);
+    } catch (e) {
+        if (typeof showUpdateNotification === 'function') {
+            showUpdateNotification('⚠️ Не удалось обновить расписание преподавателя');
+        }
+        return;
+    }
     renderTeachersCalendars();
     if (typeof showUpdateNotification === 'function') showUpdateNotification('Расписание преподавателя обновлено');
     if (typeof renderSuggestions === 'function') renderSuggestions(true);

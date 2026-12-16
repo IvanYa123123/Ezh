@@ -319,9 +319,26 @@
                             <div class="teaching-load-num" id="teachingLoadGaps">—</div>
                             <div class="teaching-load-label">окон</div>
                         </div>
+                        <div class="teaching-load-cell">
+                            <div class="teaching-load-num" id="teachingLoadSubjects">—</div>
+                            <div class="teaching-load-label">дисциплин</div>
+                        </div>
                     </div>
                     <div class="teaching-load-detail" id="teachingLoadDetail"></div>
                     </div>
+                </div>
+
+                <div class="widget-card teacher-only-widget" id="widgetRoomOccupancyCard" data-draggable-widget>
+                    <div class="widget-header">
+                        <span class="widget-drag-handle" title="Перетащить">⋮⋮</span>
+                        <h6 class="widget-title">Занятость аудиторий</h6>
+                        <div class="widget-header-actions">
+                            <button class="btn btn-sm btn-light py-0 px-2 fw-bold" onclick="openRoomPicker()" title="Выбрать аудитории">＋</button>
+                            <button class="btn btn-sm btn-light py-0 px-2 fw-bold" onclick="refreshRoomOccupancy()" title="Обновить">↻</button>
+                            <button class="widget-close-btn" onclick="hideWidget('widgetRoomOccupancyCard', 'settingsToggleWidgetRoomOccupancy')" title="Скрыть">✕</button>
+                        </div>
+                    </div>
+                    <div class="room-occupancy-body" id="roomOccupancyBody"></div>
                 </div>
 
                 <div class="widget-card" id="widgetLabsCard" data-draggable-widget>
@@ -375,6 +392,13 @@
                         </div>
                     </div>
                     <div id="labPacingBody" style="max-height: 340px; overflow-y: auto;">
+                        <div class="pacing-mode-switch" title="Что показывать в знаменателе">
+                            <span>Нужно сейчас</span>
+                            <div class="form-check form-switch m-0 p-0" style="min-height:auto;">
+                                <input class="form-check-input m-0" type="checkbox" role="switch" id="pacingModeToggle" onchange="toggleLabPacingMode(this.checked)">
+                            </div>
+                            <span>Всего сдать</span>
+                        </div>
                         <div id="labPacingContent"></div>
                     </div>
                 </div>
@@ -537,6 +561,21 @@
                         </div>
                         <div class="widget-details-wrap" id="proSubjectGradeDetails"></div>
                     </div>
+                </div>
+
+                <div class="widget-card pro-widget" id="widgetMoodleAttendanceCard" data-draggable-widget style="display: none;">
+                    <div class="widget-header">
+                        <span class="widget-drag-handle" title="Перетащить">⋮⋮</span>
+                        <h6 class="widget-title">Посещаемость</h6>
+                        <div class="widget-header-actions">
+                            <label class="auto-attendance-switch" title="Автоматически ставить «Присутствовал» в первые 15 минут пары. После закрытия приложения выключается.">
+                                <input class="form-check-input" type="checkbox" id="autoAttendanceToggle" onchange="toggleAutoAttendance(this.checked)">
+                                <span>Авто</span>
+                            </label>
+                            <button class="widget-close-btn" onclick="hideWidget('widgetMoodleAttendanceCard', 'settingsToggleWidgetAttendance')" title="Скрыть">✕</button>
+                        </div>
+                    </div>
+                    <div class="widget-details-wrap" id="proAttendanceDetails" style="display: block; max-height: 260px; overflow-y: auto;"></div>
                 </div>
 
             </div>
@@ -866,7 +905,6 @@
                   <span id="settingsWeatherCityValue">Севастополь</span> ▾
                 </button>
               </div>
-              <div class="settings-hint-box mt-2">По умолчанию — Севастополь. Другой город можно добавить ссылкой со страницы rp5.ru.</div>
             </div>
 
             <div class="settings-group">
@@ -878,6 +916,14 @@
               <label class="settings-row" for="settingsToggleLocation">
                 <span class="settings-row-label">Номера аудиторий</span>
                 <input class="form-check-input" type="checkbox" id="settingsToggleLocation" onchange="saveSettingsFromUI()">
+              </label>
+              <label class="settings-row" for="settingsToggleExpandPairs">
+                <span class="settings-row-label">Развёрнутый режим пар</span>
+                <input class="form-check-input" type="checkbox" id="settingsToggleExpandPairs" onchange="saveSettingsFromUI()">
+              </label>
+              <label class="settings-row" for="settingsToggleHideSunday">
+                <span class="settings-row-label">Скрыть воскресенье</span>
+                <input class="form-check-input" type="checkbox" id="settingsToggleHideSunday" onchange="saveSettingsFromUI()">
               </label>
               <div class="settings-row-inline">
                 <span class="settings-row-label">Как писать общие пары</span>
@@ -1010,6 +1056,12 @@
                     <input class="form-check-input" type="checkbox" id="settingsToggleWidgetTeachingLoad" onchange="saveSettingsFromUI()">
                   </label>
                 </div>
+                <div class="col-6 teacher-setting-row">
+                  <label class="settings-row px-2 m-0" for="settingsToggleWidgetRoomOccupancy">
+                    <span class="settings-row-label">Занятость аудиторий</span>
+                    <input class="form-check-input" type="checkbox" id="settingsToggleWidgetRoomOccupancy" onchange="saveSettingsFromUI()">
+                  </label>
+                </div>
                 <div class="col-12">
                   <div class="d-flex align-items-center gap-2 flex-wrap px-2">
                     <span class="settings-row-label">Заметки:</span>
@@ -1044,6 +1096,12 @@
                   <label class="settings-row px-2 m-0" for="settingsToggleWidgetMoodleSubj">
                     <span class="settings-row-label text-primary fw-bold">Баллы по предмету</span>
                     <input class="form-check-input" type="checkbox" id="settingsToggleWidgetMoodleSubj" onchange="saveSettingsFromUI()">
+                  </label>
+                </div>
+                <div class="col-6 pro-widget-toggle" style="display: none;">
+                  <label class="settings-row px-2 m-0" for="settingsToggleWidgetAttendance">
+                    <span class="settings-row-label text-primary fw-bold">Посещаемость</span>
+                    <input class="form-check-input" type="checkbox" id="settingsToggleWidgetAttendance" onchange="saveSettingsFromUI()">
                   </label>
                 </div>
               </div>
@@ -1374,7 +1432,7 @@
             <button type="button" class="role-option" onclick="openTeacherRolePicker()">
               <span class="role-option-icon">👨‍🏫</span>
               <span class="role-option-title">Преподаватель</span>
-              <span class="role-option-desc">Своё расписание, аудитория и коллеги, без Pro и друзей</span>
+              <span class="role-option-desc">Своё расписание, аудитория и коллеги</span>
             </button>
           </div>
         </div>
@@ -1477,6 +1535,7 @@
 <script src="/static/js/widgets.js?v={{ app_version }}"></script>
 <script src="/static/js/weather.js?v={{ app_version }}"></script>
 <script src="/static/js/room-schedule.js?v={{ app_version }}"></script>
+<script src="/static/js/room-occupancy.js?v={{ app_version }}"></script>
 <script src="/static/js/teaching-load.js?v={{ app_version }}"></script>
 
 <script src="/static/js/search.js?v={{ app_version }}"></script>

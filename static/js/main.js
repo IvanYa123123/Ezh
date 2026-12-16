@@ -202,6 +202,20 @@ async function fetchSemesterData() {
     }
 
     if (scheduleLoaded) {
+        // Настройки предметов загрузились уже после первого рендера —
+        // перерисовываем календарь, иначе пользовательские названия пар
+        // видны только после повторного сохранения настроек.
+        renderCalendar();
+        // Первый расчёт предложений был до загрузки лаб и закэшировал
+        // пустой список на 5 минут — пересчитываем принудительно.
+        if (typeof renderSuggestions === 'function') {
+            try { renderSuggestions(true); } catch (e) { console.error("renderSuggestions failed:", e); }
+        }
+        // Посещаемость могла отрисоваться до загрузки настроек предметов —
+        // повторяем, чтобы показать пользовательские названия.
+        if (window.hasLoadedMoodleStats && typeof renderProAttendance === 'function') {
+            try { renderProAttendance(); } catch (e) { console.error("renderProAttendance failed:", e); }
+        }
         try { renderCharts(); } catch (e) { console.error("renderCharts failed:", e); }
     }
 

@@ -111,9 +111,19 @@ function _renderLabStatsDetails() {
 //  Клик по строке открывает поштучный список (lab-items.js).
 // ============================================================
 
+let labPacingMode = localStorage.getItem('labPacingMode') === 'total' ? 'total' : 'actual';
+
+function toggleLabPacingMode(useTotal) {
+    labPacingMode = useTotal ? 'total' : 'actual';
+    localStorage.setItem('labPacingMode', labPacingMode);
+    renderLabPacing();
+}
+
 function renderLabPacing() {
     const container = document.getElementById('labPacingContent');
     if (!container) return;
+    const modeToggle = document.getElementById('pacingModeToggle');
+    if (modeToggle) modeToggle.checked = labPacingMode === 'total';
 
     if (!cachedLabs || Object.keys(cachedLabs).length === 0) {
         container.innerHTML = '<div class="text-center text-muted small mt-2">Нет данных</div>';
@@ -155,11 +165,12 @@ function renderLabPacing() {
         if (expectedCount < 0) expectedCount = 0;
 
         const actualCount = data.completed;
+        const planCount = labPacingMode === 'total' ? data.total : expectedCount;
 
         let level = 'is-empty';
-        if (expectedCount > 0) {
-            if (actualCount >= expectedCount) level = 'is-ok';
-            else if (actualCount * 2 >= expectedCount) level = 'is-warn';
+        if (planCount > 0) {
+            if (actualCount >= planCount) level = 'is-ok';
+            else if (actualCount * 2 >= planCount) level = 'is-warn';
             else level = 'is-danger';
         } else if (actualCount > 0) {
             level = 'is-ok';
@@ -172,7 +183,7 @@ function renderLabPacing() {
             <div class="pacing-row" title="Открыть список лаб" onclick="openLabItemsModal('${safeSubj}')">
                 <span class="pacing-row-title">${escapeHtml(displaySubj)}</span>
                 <span class="pacing-row-counts ${level}">
-                    <span class="pacing-num-actual">${actualCount}</span><span class="pacing-num-sep">/</span><span class="pacing-num-plan">${expectedCount}</span>
+                    <span class="pacing-num-actual">${actualCount}</span><span class="pacing-num-sep">/</span><span class="pacing-num-plan">${planCount}</span>
                 </span>
             </div>
         `;

@@ -115,6 +115,7 @@
     let idleTimer = null;
     let collisionTimer = null;
     let fakeCursorEl = null;
+    const activePoems = new Map();
 
     const busyWidgets = new Map();
     const busyElements = new Set();
@@ -408,6 +409,15 @@
     // ============================================================
     //  ВОССТАНОВЛЕНИЕ СОСТОЯНИЙ
     // ============================================================
+
+    function restoreActivePoems() {
+        activePoems.forEach((html, ta) => {
+            if (!ta) return;
+            ta.innerHTML = html;
+            if (typeof onNotesWidgetInput === 'function') onNotesWidgetInput(ta);
+        });
+        activePoems.clear();
+    }
 
     function restoreGlobalState() {
         if (originalValues.groupSelect !== null) {
@@ -761,15 +771,16 @@
         if (cursor.style.transform) {
             const match = cursor.style.transform.match(/translate\(([^p]+)px,\s*([^p]+)px\)/);
             if (match) {
-                targetX = parseFloat(match[1]) + window.scrollX - h.cfg.size / 2;
-                targetY = parseFloat(match[2]) + window.scrollY - h.cfg.size / 2;
+                // transform уже хранится в координатах документа.
+                targetX = parseFloat(match[1]) - h.cfg.size / 2;
+                targetY = parseFloat(match[2]) - h.cfg.size / 2;
             }
         }
 
         if (targetX === undefined) {
             targetX = realMouseX + window.scrollX - h.cfg.size / 2;
             targetY = realMouseY + window.scrollY - h.cfg.size / 2;
-            cursor.style.transform = `translate(${realMouseX}px, ${realMouseY}px)`;
+            cursor.style.transform = `translate(${realMouseX + window.scrollX}px, ${realMouseY + window.scrollY}px)`;
         }
 
         const dist = Math.hypot(targetX - h.x, targetY - h.y);
@@ -784,8 +795,8 @@
         const m0 = _mouthPos(h);
         cursor.style.transform = `translate(${m0.x - 8}px, ${m0.y - 4}px)`;
 
-        const escapeX = Math.random() * (window.innerWidth - h.cfg.size);
-        const escapeY = Math.random() * (window.innerHeight - h.cfg.size);
+        const escapeX = window.scrollX + Math.random() * (window.innerWidth - h.cfg.size);
+        const escapeY = window.scrollY + Math.random() * (window.innerHeight - h.cfg.size);
 
         const x0 = h.x, y0 = h.y;
         const isFlipped = escapeX < x0;
@@ -989,19 +1000,97 @@
                 ];
             const poem = poems[Math.floor(Math.random() * poems.length)];
 
-            ta.textContent = '';
+            // Пишем стих после текста пользователя, не стирая его.
+            const oldText = ta.innerText || '';
+            const prefix = oldText.trim()
+                ? oldText.replace(/\s+$/, '') + '\n\n'
+                : '';
+            activePoems.set(ta, oldHtml);
+            ta.textContent = prefix;
             for (let i = 0; i < poem.length; i++) {
                 if (h.cancelled) break;
-                ta.textContent = poem.slice(0, i + 1);
+                ta.textContent = prefix + poem.slice(0, i + 1);
                 ta.scrollTop = ta.scrollHeight;
                 await sleep(50 + Math.random() * 50);
             }
             await sleep(2000);
 
         } finally {
-            ta.innerHTML = oldHtml;
-            if (typeof onNotesWidgetInput === 'function') onNotesWidgetInput(ta);
+            if (activePoems.has(ta)) {
+                activePoems.delete(ta);
+                ta.innerHTML = oldHtml;
+                if (typeof onNotesWidgetInput === 'function') onNotesWidgetInput(ta);
+            }
             busyElements.delete(ta.id);
+            setResting(h, true);
+        }
+    }
+
+    // Ёжик прибегает к виджету погоды и показывает погоду текущего дня:
+    // эмодзи + анимацию (тучи / дождь / солнце с лучами / снежинки).
+    async function doWeatherEmoji(h) {
+        const card = document.getElementById('widgetWeatherCard');
+        if (!card || card.style.display === 'none') return;
+        if (typeof weatherData === 'undefined' || !weatherData ||
+            !Array.isArray(weatherData.days) || weatherData.days.length === 0) return;
+        if (busyWidgets.has(card.id)) return;
+
+        const r = card.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+
+        const days = weatherData.days;
+        const offset = (typeof weatherDayOffset === 'number' && weatherDayOffset > 0)
+            ? Math.min(weatherDayOffset, days.length - 1)
+            : 0;
+        const today = days[offset] || days[0];
+        const emoji = (today && today.icon) ? today.icon : '🌡️';
+        const source = `${(today && today.condition) || ''} ${emoji}`.toLowerCase();
+
+        let kind = 'cloud';
+        if (/снег|снеж|❄|🌨/.test(source)) kind = 'snow';
+        else if (/дожд|морос|лив|гроз|🌧|🌦|⛈/.test(source)) kind = 'rain';
+        else if (/☀|🌞|ясно|солнеч/.test(source)) kind = 'sun';
+        else if (/☁|🌥|🌤|⛅|облач|пасмур|проясн|переменн/.test(source)) kind = 'cloud';
+
+        busyWidgets.set(card.id, h);
+        let bubble = null;
+        try {
+            const targetX = r.left + window.scrollX + r.width / 2 - h.cfg.size / 2;
+            const targetY = r.top + window.scrollY + r.height * 0.55 - h.cfg.size * 0.4;
+            const dist = Math.hypot(targetX - h.x, targetY - h.y);
+            await moveTo(h, targetX, targetY, calcDuration(dist));
+            if (h.cancelled) return;
+
+            faceDir(h, 1);
+            setResting(h, true);
+
+            bubble = document.createElement('div');
+            bubble.className = `hh-weather-fx hh-weather-${kind}`;
+
+            let fx = `<span class="hh-weather-emoji">${emoji}</span>`;
+            if (kind === 'sun') {
+                fx += '<span class="hh-sun-rays"></span><span class="hh-sun-core"></span>';
+            } else if (kind === 'cloud') {
+                fx += '<span class="hh-cloud c1"></span><span class="hh-cloud c2"></span><span class="hh-cloud c3"></span>'
+                    + '<span class="hh-cloud c4"></span><span class="hh-cloud c5"></span>';
+            } else if (kind === 'rain') {
+                fx += '<span class="hh-cloud c1"></span><span class="hh-cloud c2"></span>'
+                    + '<span class="hh-cloud c3"></span><span class="hh-cloud c4"></span><span class="hh-cloud c5"></span>';
+                for (let i = 0; i < 7; i++) {
+                    fx += `<span class="hh-rain-drop" style="left:${12 + i * 12}%;animation-delay:${(i * 0.13).toFixed(2)}s"></span>`;
+                }
+            } else if (kind === 'snow') {
+                for (let i = 0; i < 7; i++) {
+                    fx += `<span class="hh-snowflake" style="left:${8 + i * 13}%;animation-delay:${(i * 0.22).toFixed(2)}s">❄</span>`;
+                }
+            }
+            bubble.innerHTML = fx;
+            h.el.appendChild(bubble);
+
+            await sleep(3200);
+        } finally {
+            if (bubble) bubble.remove();
+            busyWidgets.delete(card.id);
             setResting(h, true);
         }
     }
@@ -1110,9 +1199,11 @@
                 await doMischiefGroup(h);
             } else if (rnd < 0.50) {
                 await doMischiefNotes(h);
-            } else if (rnd < 0.56) {
+            } else if (rnd < 0.53) {
+                await doWeatherEmoji(h);
+            } else if (rnd < 0.59) {
                 await doRunOnChart(h);
-            } else if (rnd < 0.70) {
+            } else if (rnd < 0.73) {
                 await doIdle(h);
             } else {
                 await wander(h);
@@ -1178,7 +1269,8 @@
             document.addEventListener('visibilitychange', onVisibilityChange);
         } catch (e) {
             console.error('[sleep] start failed', e);
-            running = false;
+            // stopSleepMode сам сбросит running и уберёт сцену/обработчики;
+            // если сбросить running заранее, он выйдет по guard и всё утечёт.
             try { stopSleepMode(); } catch (e2) {}
         }
     }
@@ -1195,6 +1287,7 @@
         if (fakeCursorEl && fakeCursorEl.parentElement) fakeCursorEl.remove();
         fakeCursorEl = null;
 
+        restoreActivePoems();
         restoreGlobalState();
 
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
@@ -1202,7 +1295,12 @@
         hhs.forEach(h => {
             h.cancelled = true;
             if (h.heldWidget) { releaseWidget(h.heldWidget); h.heldWidget = null; }
-            h.el.style.transition = 'opacity .4s ease';
+            h.el.classList.remove('sitting', 'scratching', 'sleeping');
+            h.el.style.transition = 'transform .7s cubic-bezier(.3, 0, .7, 1), opacity .7s ease-in';
+            const size = h.cfg.size;
+            const runLeft = h.x < (window.innerWidth / 2);
+            const runToX = runLeft ? -size * 3 : window.innerWidth + size * 3;
+            h.el.style.transform = `translate3d(${runToX}px, ${h.y}px, 0)`;
             h.el.style.opacity = '0';
         });
 
@@ -1215,10 +1313,10 @@
                 if (h.el.parentElement) h.el.parentElement.removeChild(h.el);
             });
             hhs = [];
-        }, 420);
+        }, 720);
 
         document.removeEventListener('visibilitychange', onVisibilityChange);
-        setTimeout(() => { if (!running) destroyStage(); }, 500);
+        setTimeout(() => { if (!running) destroyStage(); }, 800);
     }
 
     // ============================================================

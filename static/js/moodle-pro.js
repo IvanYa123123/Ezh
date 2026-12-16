@@ -15,6 +15,71 @@ let moodleAbortController = null;
 
 window.hasLoadedMoodleStats = false;
 
+let scheduleSiteOnline = null;
+let scheduleSiteChecked = false;
+let scheduleSiteCheckedAt = 0;
+let scheduleSiteCheckPromise = null;
+
+function updateScheduleSiteBadge() {
+    const badge = document.getElementById('moodleSiteHealth');
+    if (badge) {
+        if (!scheduleSiteChecked) {
+            badge.className = 'badge bg-secondary';
+            badge.textContent = 'Проверяем сайт…';
+            badge.title = 'Проверка доступности schedule.sevsu.ru';
+        } else if (scheduleSiteOnline === null) {
+            badge.className = 'badge bg-secondary';
+            badge.textContent = '⚪ не удалось проверить';
+            badge.title = 'Не удалось проверить сайт. Нажмите, чтобы повторить';
+        } else if (scheduleSiteOnline) {
+            badge.className = 'badge bg-success';
+            badge.textContent = '🟢 сайт СевГУ доступен';
+            badge.title = 'Можно обновлять предметы и синхронизировать расписание';
+        } else {
+            badge.className = 'badge bg-danger';
+            badge.textContent = '🔴 сайт СевГУ недоступен';
+            badge.title = 'Обновление невозможно: schedule.sevsu.ru не отвечает. Нажмите, чтобы проверить снова';
+        }
+    }
+    document.querySelectorAll('.moodle-site-dependent').forEach(btn => {
+        // Кнопка, которая уже выполняет запрос, не должна включаться повторно.
+        if (btn.dataset.busy === '1') return;
+        btn.disabled = scheduleSiteChecked && scheduleSiteOnline === false;
+    });
+}
+
+async function checkScheduleSite(force = false) {
+    if (!force && scheduleSiteChecked && Date.now() - scheduleSiteCheckedAt < 30000) {
+        return scheduleSiteOnline;
+    }
+    if (scheduleSiteCheckPromise) return scheduleSiteCheckPromise;
+    scheduleSiteCheckPromise = (async () => {
+        scheduleSiteChecked = false;
+        updateScheduleSiteBadge();
+        try {
+            const health = await apiScheduleHealth();
+            if (health && typeof health.ok === 'boolean') {
+                scheduleSiteOnline = health.ok;
+            } else {
+                scheduleSiteOnline = null;
+            }
+        } catch (e) {
+            // Ошибка запроса к нашему серверу — это не «сайт СевГУ лежит».
+            // Не показываем ложное «недоступен».
+            scheduleSiteOnline = null;
+        }
+        scheduleSiteChecked = true;
+        scheduleSiteCheckedAt = Date.now();
+        updateScheduleSiteBadge();
+        return scheduleSiteOnline;
+    })();
+    try {
+        return await scheduleSiteCheckPromise;
+    } finally {
+        scheduleSiteCheckPromise = null;
+    }
+}
+
 const MOODLE_PRO_ACTIVE_KEY = 'moodleProActivated';
 const MOODLE_SYNC_ON_START_KEY = 'moodleSyncOnStart';
 const MOODLE_ALL_DONE_KEY = 'moodleAllDoneCourses';
@@ -192,6 +257,7 @@ function showMoodleStatsView() {
 const PRO_WIDGET_IDS = [
     'widgetMoodleAvgGradeCard',
     'widgetMoodleSubjectGradesCard',
+    'widgetMoodleAttendanceCard',
     'widgetLabsProCard',
 ];
 let proWidgetHomes = [];
@@ -260,6 +326,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const modalEl = document.getElementById('moodleModal');
     if (!modalEl) return;
     modalEl.addEventListener('shown.bs.modal', () => {
+        checkScheduleSite(true);
         if (window.isProActive) {
             mountProWidgetsInModal();
             if (typeof renderProWidgets === 'function') renderProWidgets();
@@ -268,10 +335,21 @@ document.addEventListener('DOMContentLoaded', () => {
     modalEl.addEventListener('hidden.bs.modal', unmountProWidgetsFromModal);
 });
 
+function syncProWidgetsLockUI(isActive) {
+    const lock = document.getElementById('proWidgetsLockedMsg');
+    const grid = document.getElementById('proWidgetsGrid');
+    if (lock) {
+        lock.hidden = !!isActive;
+        lock.style.setProperty('display', isActive ? 'none' : 'flex', 'important');
+    }
+    if (grid) grid.style.display = isActive ? '' : 'none';
+}
+
 function setProMode(isActive) {
     if (typeof isTeacherRole === 'function' && isTeacherRole()) isActive = false;
     const badge = document.getElementById('app-mode-badge');
     window.isProActive = isActive;
+    syncProWidgetsLockUI(isActive);
 
     if (isActive) {
         if (badge) {
@@ -309,7 +387,7 @@ function setProMode(isActive) {
 
 async function doMoodleLogin() {
     const user = document.getElementById('moodleUser').value.trim();
-    const pass = document.getElementById('moodlePass').value.trim();
+    const pass = document.getElementById('moodlePass').value;
     if (!user || !pass) return alert('Введите логин и пароль');
 
     const btn = document.getElementById('moodleLoginBtn');
@@ -338,12 +416,23 @@ async function doMoodleLogin() {
 
 async function doMoodleLogout(forced = false) {
     if (!forced && !confirm('Выйти из аккаунта Moodle?')) return;
-    await apiPost('/api/moodle/logout', {});
+    let logoutError = null;
+    try {
+        await apiPost('/api/moodle/logout', {});
+    } catch (e) {
+        logoutError = e;
+    }
+    // Локальное состояние очищаем в любом случае: иначе Pro остаётся
+    // включённым с недействительной сессией.
     persistMoodlePro(false);
     unmountProWidgetsFromModal();
     showMoodleLoginView();
     setProMode(false);
     sessionStorage.removeItem('moodle_bg_refreshed');
+
+    if (logoutError && typeof showUpdateNotification === 'function') {
+        showUpdateNotification('⚠️ Не удалось выйти на сервере, но локально режим Pro отключён');
+    }
 
     if (forced) {
         const err = document.getElementById('moodleLoginError');
@@ -368,7 +457,7 @@ function cancelMoodleRefresh() {
     if (moodleAbortController) {
         moodleAbortController.abort();
     }
-    fetch('/api/moodle/cancel', { method: 'POST' }).catch(e => console.error(e));
+    apiPost('/api/moodle/cancel', {}).catch(e => console.error(e));
 }
 
 function isMoodleStatsVisible() {
@@ -466,13 +555,20 @@ async function loadMoodleStats(force = false, isBackground = false) {
         moodleStats = resp.data || [];
         moodleStatsTimestamp = resp.timestamp || 0;
 
+        // Карточки показываем сразу после получения данных: даже если
+        // отрисовка одного из виджетов упадёт, посещаемость не останется
+        // пустой и скрытой.
+        window.hasLoadedMoodleStats = true;
+
         // Сначала полностью собираем разметку и графики, и только потом
         // показываем Pro-виджеты — чтобы не мелькали пустые карточки.
-        renderMoodleStats();
-        renderProWidgets();
+        try { renderMoodleStats(); } catch (e) { console.error('[moodle] renderMoodleStats failed', e); }
+        try { renderProWidgets(); } catch (e) { console.error('[moodle] renderProWidgets failed', e); }
+        // Посещаемость рисуем отдельно: она не зависит от графиков и оценок.
+        try { renderProAttendance(); } catch (e) { console.error('[moodle] renderProAttendance failed', e); }
 
-        window.hasLoadedMoodleStats = true;
         if (typeof applyWidgetVisibility === 'function') applyWidgetVisibility();
+        syncProWidgetsLockUI(true);
 
         const ageSpan = document.getElementById('moodleDataAge');
         if (ageSpan) {
@@ -480,14 +576,36 @@ async function loadMoodleStats(force = false, isBackground = false) {
             ageSpan.textContent = formatAge(moodleStatsTimestamp) + suffix;
         }
 
+        // Сервер мог не обновить данные (идёт другой сбор или сбой Moodle),
+        // но вернуть кэш с кодом 200. Не делаем вид, что всё обновилось.
+        if (force && !isBackground && resp.stale && typeof showUpdateNotification === 'function') {
+            const reasons = {
+                busy: '⏳ Сбор данных уже идёт — дождитесь завершения',
+                no_courses: '⚠️ Moodle не вернул список курсов — войдите заново',
+                moodle: '⚠️ Moodle не отдал данные — показаны сохранённые',
+                network: '⚠️ Нет связи с Moodle — показаны сохранённые',
+            };
+            showUpdateNotification(reasons[resp.reason] || '⚠️ Не удалось получить свежие данные — показаны сохранённые');
+        }
+
     } catch (e) {
         if (e.name === 'AbortError') {
             if (typeof showUpdateNotification === 'function') showUpdateNotification('⏹ Обновление остановлено');
             isMoodleRefreshing = false;
+            // Сбрасываем контроллер до повторной загрузки, иначе новый
+            // запрос сразу унаследует уже отменённый signal.
+            moodleAbortController = null;
             loadMoodleStats(false);
         } else {
-            if (container && !isBackground && document.getElementById('moodleStatsArea').style.display === 'block') {
-                container.innerHTML = `<div class="alert alert-danger">Ошибка: ${e.message || 'сессия устарела'}. <button class="btn btn-sm btn-outline-danger ms-2" onclick="openMoodleModal()">Перезайти</button></div>`;
+            if (container && !isBackground && isMoodleStatsVisible()) {
+                const netErr = e instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(e.message || '');
+                const msg = netErr
+                    ? 'Нет связи с сервером приложения. Похоже, приложение закрыто или перезапускается. Запустите его и обновите страницу.'
+                    : (e.message || 'сессия устарела');
+                const action = netErr
+                    ? '<button class="btn btn-sm btn-outline-danger ms-2" onclick="location.reload()">Обновить страницу</button>'
+                    : '<button class="btn btn-sm btn-outline-danger ms-2" onclick="openMoodleModal()">Перезайти</button>';
+                container.innerHTML = `<div class="alert alert-danger">${msg} ${action}</div>`;
             }
         }
     } finally {
@@ -516,6 +634,22 @@ function isCourseInCurrentSchedule(courseName, courseId) {
     });
 }
 
+// Пользовательское название предмета задаётся для пары «предмет (тип)»,
+// а курс Moodle — отдельная сущность. Сопоставляем по названию предмета.
+function _courseDisplayName(course) {
+    const clean = String(course.name || '').replace(/\([^)]*\)/g, '').trim().toLowerCase();
+    if (clean && typeof cachedSubjectSettings !== 'undefined' && cachedSubjectSettings) {
+        for (const key in cachedSubjectSettings) {
+            const setting = cachedSubjectSettings[key];
+            if (!setting || !setting.custom_name) continue;
+            const base = String(key).split(' (')[0].trim().toLowerCase();
+            if (!base) continue;
+            if (clean.includes(base) || base.includes(clean)) return setting.custom_name;
+        }
+    }
+    return String(course.name || '');
+}
+
 function _groupCourseLabs(course) {
     const groups = [];
     const byNum = new Map();
@@ -537,13 +671,15 @@ function _groupCourseLabs(course) {
 }
 
 function _statusIsDone(status) {
-    return status === 'Сдано' || status === 'Прикреплено' || status === 'На проверке';
+    // «Прикреплено» и «На проверке» — работа ещё не зачтена: в счётчик
+    // сданных они не попадают (иначе бейдж и пончик расходятся).
+    return status === 'Сдано';
 }
 
 function _groupIsDone(course, group, forcedDone) {
     if (forcedDone) return true;
     // Если сдана хотя бы одна лаба с таким номером — засчитываем всю группу.
-    return group.acts.some(a => _statusIsDone(a.status));
+    return group.acts.some(a => _statusIsDone(_courseEffectiveStatus(course, a)));
 }
 
 function _groupRepresentative(group, done) {
@@ -579,12 +715,13 @@ function renderMoodleStats() {
 
     let html = `
         <div class="moodle-pro-toolbar">
-            <div class="small fw-bold text-muted">
-                Предметы текущего семестра: ${visibleCourses.length} · заданий: ${totalTasks}
+            <div class="small fw-bold text-muted d-flex align-items-center gap-2 flex-wrap">
+                <span>Предметы текущего семестра: ${visibleCourses.length} · заданий: ${totalTasks}</span>
+                <span id="moodleSiteHealth" class="badge bg-secondary" onclick="checkScheduleSite(true)" style="cursor:pointer;" title="Проверить сайт СевГУ">Проверяем сайт…</span>
             </div>
             <div class="d-flex gap-2 flex-wrap">
-                <button class="btn btn-sm btn-outline-warning fw-bold" onclick="syncMoodleDeadlinesToCalendar()">📅 Дедлайны в календарь</button>
-                <button class="btn btn-sm btn-success fw-bold" onclick="syncMoodleToWidgets()">📥 Синхронизировать с виджетами</button>
+                <button class="btn btn-sm btn-outline-warning fw-bold moodle-site-dependent" onclick="syncMoodleDeadlinesToCalendar()">📅 Дедлайны в календарь</button>
+                <button class="btn btn-sm btn-success fw-bold moodle-site-dependent" onclick="syncMoodleToWidgets()">📥 Синхронизировать с виджетами</button>
             </div>
         </div>
         <div class="moodle-segments">
@@ -607,6 +744,9 @@ function renderMoodleStats() {
                     <div class="moodle-seg-title" title="${escapeHtml(course.name)}">📚 ${escapeHtml(course.name)}</div>
                     <div class="moodle-seg-actions">
                         <span class="badge ${doneCount === total ? 'bg-success' : 'bg-primary'}">${doneCount} / ${total}</span>
+                        <button type="button" class="btn btn-sm btn-outline-secondary moodle-seg-refresh moodle-site-dependent"
+                                onclick="refreshMoodleCourse('${escapeHtml(String(course.id))}', this)"
+                                title="Обновить только этот предмет">↻</button>
                         <button type="button"
                                 class="btn btn-sm ${forcedDone ? 'btn-success' : 'btn-outline-success'} moodle-seg-done-btn"
                                 onclick="toggleCourseAllDone('${escapeHtml(String(course.id))}')"
@@ -684,6 +824,8 @@ function renderMoodleStats() {
     });
     html += '</div>';
     if (container) container.innerHTML = html;
+    updateScheduleSiteBadge();
+    if (!scheduleSiteChecked) checkScheduleSite(false);
 }
 
 let _allDoneBusy = false;
@@ -714,6 +856,7 @@ async function _setCourseAllDone(course, forced) {
             ? backupsRaw : {};
         const courseKey = String(course.id);
         let changedIds = [];
+        let restoreFailed = 0;
 
         if (group && subjectKeys.length > 0) {
             let grouped = {};
@@ -748,6 +891,7 @@ async function _setCourseAllDone(course, forced) {
                     try {
                         await apiUpdateLabItem(Number(id), { completed: 0 });
                     } catch (e) {
+                        restoreFailed++;
                         console.error('[moodle-pro] lab_item restore failed', id, e);
                     }
                 }
@@ -758,7 +902,9 @@ async function _setCourseAllDone(course, forced) {
         setCourseForcedDone(course.id, forced);
         if (forced) {
             backups[courseKey] = backups[courseKey] || { ids: changedIds, timestamp: Date.now() };
-        } else {
+        } else if (restoreFailed === 0) {
+            // Список для отката удаляем только если все лабы действительно
+            // восстановлены, иначе потеряем возможность повторить попытку.
             delete backups[courseKey];
         }
         _writeJsonLocal(MOODLE_ALL_DONE_BACKUP_KEY, backups);
@@ -772,7 +918,9 @@ async function _setCourseAllDone(course, forced) {
         if (typeof showUpdateNotification === 'function') {
             showUpdateNotification(forced
                 ? '✅ Все лабы по предмету зачтены'
-                : '↩️ Отметка «Все сдано» снята');
+                : (restoreFailed > 0
+                    ? `⚠️ Не удалось вернуть ${restoreFailed} лаб. Резервная копия сохранена`
+                    : '↩️ Отметка «Все сдано» снята'));
         }
     } finally {
         _allDoneBusy = false;
@@ -801,6 +949,15 @@ function moodleActivityNameHtml(act) {
 }
 
 async function syncMoodleDeadlinesToCalendar() {
+    const siteOk = await checkScheduleSite(true);
+    if (siteOk === false) {
+        alert('Сайт расписания СевГУ сейчас недоступен. Синхронизация невозможна.');
+        return;
+    }
+    if (siteOk === null) {
+        alert('Не удалось проверить доступность сайта СевГУ. Проверьте соединение и попробуйте ещё раз.');
+        return;
+    }
     if (!moodleStats || moodleStats.length === 0) {
         alert('Нет данных Moodle. Обновите статистику.');
         return;
@@ -809,6 +966,7 @@ async function syncMoodleDeadlinesToCalendar() {
 
     let added = 0;
     let todayStr = getLocalDateStr(new Date());
+    let tasksByDate = new Map();
 
     for (const course of moodleStats) {
         if (!isCourseInCurrentSchedule(course.name, course.id)) continue;
@@ -816,7 +974,7 @@ async function syncMoodleDeadlinesToCalendar() {
         let cleanCourse = course.name.replace(/\([^)]*\)/g, '').trim();
 
         for (const act of course.assignments) {
-            if (_statusIsDone(act.status) || act.status === 'Черновик') continue;
+            if (_statusIsDone(_courseEffectiveStatus(course, act)) || act.status === 'Черновик') continue;
             if (!act.due_iso) continue;
 
             let [y, m, d] = act.due_iso.split('-').map(Number);
@@ -828,9 +986,12 @@ async function syncMoodleDeadlinesToCalendar() {
 
             let text = `Сдать: ${cleanCourse} — ${act.name}`;
 
-            let existing = [];
-            try { existing = await apiLoadTasks(taskDateStr, taskDateStr); }
-            catch (e) { existing = []; }
+            let existing = tasksByDate.get(taskDateStr);
+            if (!existing) {
+                try { existing = await apiLoadTasks(taskDateStr, taskDateStr); }
+                catch (e) { existing = []; }
+                tasksByDate.set(taskDateStr, existing);
+            }
             if (existing.some(t => t.text === text)) continue;
 
             try {
@@ -852,6 +1013,15 @@ async function syncMoodleDeadlinesToCalendar() {
 }
 
 async function syncMoodleToWidgets() {
+    const siteOk = await checkScheduleSite(true);
+    if (siteOk === false) {
+        alert('Сайт расписания СевГУ сейчас недоступен. Синхронизация невозможна.');
+        return;
+    }
+    if (siteOk === null) {
+        alert('Не удалось проверить доступность сайта СевГУ. Проверьте соединение и попробуйте ещё раз.');
+        return;
+    }
     if (!cachedSchedule || cachedSchedule.length === 0) {
         alert("Сначала загрузите расписание, чтобы мы знали, к каким предметам привязывать лабы.");
         return;
@@ -875,7 +1045,6 @@ async function syncMoodleToWidgets() {
     for (const course of moodleStats) {
         if (!isCourseInCurrentSchedule(course.name, course.id)) continue;
 
-        const forcedDone = isCourseForcedDone(course);
         const cleanCourse = course.name.replace(/\([^)]*\)/g, '').trim().toLowerCase();
         const matchingSubjects = new Set();
 
@@ -892,7 +1061,7 @@ async function syncMoodleToWidgets() {
             if (a.type !== 'assign') return;
             const num = extractLabNum(a.name);
             if (!num) return;
-            const done = forcedDone || _statusIsDone(a.status);
+            const done = _statusIsDone(_courseEffectiveStatus(course, a));
             matchingSubjects.forEach(subj => {
                 if (!subjectLabs.has(subj)) subjectLabs.set(subj, new Map());
                 const labs = subjectLabs.get(subj);
@@ -962,6 +1131,9 @@ async function syncMoodleToWidgets() {
 function renderProWidgets() {
     if (window.isProActive && isMoodleModalOpen()) mountProWidgetsInModal();
     if (!moodleStats || moodleStats.length === 0) {
+        // Даже без статистики карточка должна объяснить, что произошло,
+        // а не оставаться пустой.
+        renderProAttendance();
         return;
     }
 
@@ -993,10 +1165,10 @@ function renderProWidgets() {
         let done = 0, attached = 0, remaining = 0;
         currentCourses.forEach(c => {
             const forcedDone = isCourseForcedDone(c);
-            c.assignments.forEach(a => {
-                if (a.type !== 'assign') return;
-                if (forcedDone || a.status === 'Сдано' || a.status === 'Прикреплено') done++;
-                else if (a.status === 'На проверке' || a.status === 'Черновик') attached++;
+            _groupCourseLabs(c).forEach(g => {
+                const effective = g.acts.map(a => _courseEffectiveStatus(c, a));
+                if (forcedDone || effective.some(s => s === 'Сдано')) done++;
+                else if (effective.some(s => s === 'Прикреплено' || s === 'На проверке' || s === 'Черновик')) attached++;
                 else remaining++;
             });
         });
@@ -1055,6 +1227,8 @@ function renderProWidgets() {
                 proSubjectChart.destroy();
                 proSubjectChart = null;
             }
+            // Посещаемость не зависит от оценённых работ — рисуем её всегда.
+            renderProAttendance();
             return;
         }
 
@@ -1068,6 +1242,7 @@ function renderProWidgets() {
 
         renderProSubjectChart();
     }
+    renderProAttendance();
 }
 
 function renderProLabDetails() {
@@ -1095,8 +1270,8 @@ function renderProLabDetails() {
 
             course.assignments.forEach(a => {
                 if (a.type !== 'assign') return;
-                if (forcedDone || a.status === 'Сдано' || a.status === 'Прикреплено') subjectStats[subj].done++;
-                else if (a.status === 'На проверке' || a.status === 'Черновик') subjectStats[subj].attached++;
+                if (forcedDone || a.status === 'Сдано') subjectStats[subj].done++;
+                else if (a.status === 'Прикреплено' || a.status === 'На проверке' || a.status === 'Черновик') subjectStats[subj].attached++;
                 else subjectStats[subj].remaining++;
             });
         });
@@ -1229,7 +1404,7 @@ function renderProSubjectChart() {
 
     if (proSubjectChart) { proSubjectChart.destroy(); proSubjectChart = null; }
     const ctx = document.getElementById('proSubjectChart');
-    if (ctx && ctx.offsetParent !== null) {
+    if (ctx) {
         const cAccent = getThemeColor('--accent', '#6366f1');
         const cText = getThemeColor('--text-secondary', '#64748b');
         const cGrid = getThemeColor('--border-color', '#e2e8f0');
@@ -1280,7 +1455,7 @@ function renderProSubjectChart() {
                         grid: { color: cGrid }
                     },
                     y: {
-                        min: 50,
+                        min: 0,
                         max: Math.max(100, Math.ceil(maxGrade / 10) * 10), 
                         title: { display: true, text: 'Баллы', color: cText },
                         ticks: { color: cText },
@@ -1303,6 +1478,239 @@ function renderProSubjectChart() {
                 }
             }
         });
+    }
+}
+
+function renderProAttendance() {
+    const el = document.getElementById('proAttendanceDetails');
+    if (!el) return;
+
+    // В виджете — только предметы, которые пользователь отметил как
+    // текущие в настройках семестра. Если настройки ещё не задавались,
+    // работает прежнее сопоставление с расписанием.
+    const hasSemesterConfig = typeof moodleSemesterConfig !== 'undefined'
+        && moodleSemesterConfig && Object.keys(moodleSemesterConfig).length > 0;
+    const scheduled = (moodleStats || []).filter(c =>
+        hasSemesterConfig
+            ? moodleSemesterConfig[c.id] === 'current'
+            : isCourseInCurrentSchedule(c.name, c.id)
+    );
+    const courses = scheduled.filter(c => (c.attendance || []).length > 0);
+    const seen = new Set();
+    const rows = [];
+
+    courses.forEach(course => {
+        (course.attendance || []).forEach(att => {
+            if (!att || !att.url || seen.has(att.url)) return;
+            seen.add(att.url);
+            const courseName = _courseDisplayName(course);
+            rows.push(`
+                <a class="pro-attendance-row" href="${escapeHtml(att.url)}" target="_blank" rel="noopener noreferrer" title="Открыть посещаемость в Moodle">
+                    <span class="pro-attendance-name">${escapeHtml(courseName)}</span>
+                    <span class="pro-attendance-course">${escapeHtml(att.name || 'Посещаемость')}</span>
+                    <span class="pro-attendance-arrow">↗</span>
+                </a>`);
+        });
+    });
+
+    if (rows.length === 0) {
+        if (!moodleStats || moodleStats.length === 0) {
+            el.innerHTML = '<div class="text-muted small py-2">Данные Moodle ещё не загружены. '
+                + '<button class="btn btn-sm btn-outline-primary py-0 px-2 ms-1" onclick="loadMoodleStats(false)">Загрузить</button></div>';
+        } else {
+            el.innerHTML = '<div class="text-muted small py-2">'
+                + (hasSemesterConfig
+                    ? 'Нет посещаемости по выбранным предметам текущего семестра.'
+                    : 'В Moodle не найдено курсов с посещаемостью.')
+                + '</div>';
+        }
+        return;
+    }
+    el.innerHTML = rows.join('');
+}
+
+// Автоотметка живёт только в памяти страницы: после закрытия приложения
+// переключатель снова выключен, как и требуется.
+let autoAttendanceEnabled = false;
+let autoAttendanceTimer = null;
+let autoAttendanceInFlight = false;
+const autoAttendanceAttempts = new Map();
+const autoAttendanceNotified = new Set();
+const autoAttendanceDone = new Set();
+
+// Браузер может восстановить галочку после перезапуска — принудительно
+// сбрасываем её: автоотметка всегда выключена по умолчанию.
+document.addEventListener('DOMContentLoaded', () => {
+    autoAttendanceEnabled = false;
+    const cb = document.getElementById('autoAttendanceToggle');
+    if (cb) cb.checked = false;
+});
+
+function _timeToMinutes(value) {
+    const m = /^\s*(\d{1,2}):(\d{2})/.exec(value || '');
+    if (!m) return null;
+    const h = parseInt(m[1], 10), min = parseInt(m[2], 10);
+    if (h > 23 || min > 59) return null;
+    return h * 60 + min;
+}
+
+function _autoAttendanceCurrentPair(items, todayStr, nowMinutes) {
+    if (!Array.isArray(items) || !todayStr || nowMinutes == null) return null;
+    for (const item of items) {
+        if (!item || item.date !== todayStr) continue;
+        const range = String(item.time_range || '').split(' - ');
+        const start = _timeToMinutes(range[0]);
+        if (start == null) continue;
+        const end = _timeToMinutes(range[1]);
+        // «Присутствовал» Moodle разрешает только первые 15 минут.
+        // Дальше попытки бессмысленны — окно уже закрыто.
+        const deadline = start + 15;
+        if (nowMinutes >= start && nowMinutes <= deadline
+                && (end == null || start < end)) {
+            return item;
+        }
+    }
+    return null;
+}
+
+function _autoAttendanceDisable(message) {
+    autoAttendanceEnabled = false;
+    if (autoAttendanceTimer) {
+        clearInterval(autoAttendanceTimer);
+        autoAttendanceTimer = null;
+    }
+    const cb = document.getElementById('autoAttendanceToggle');
+    if (cb) cb.checked = false;
+    if (message && typeof showUpdateNotification === 'function') {
+        showUpdateNotification(message);
+    }
+}
+
+function _autoAttendanceTick() {
+    if (!autoAttendanceEnabled || autoAttendanceInFlight || !Array.isArray(moodleStats)) return;
+    const todayStr = typeof getLocalDateStr === 'function'
+        ? getLocalDateStr(new Date())
+        : new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const nowMinutes = now.getHours() * 60 + now.getMinutes();
+    const pair = _autoAttendanceCurrentPair(cachedSchedule, todayStr, nowMinutes);
+    if (!pair) return;
+
+    const start = (pair.time_range || '').split(' - ')[0];
+    const key = `${pair.date}|${start}|${pair.lesson}`;
+    if (autoAttendanceDone.has(key)) return;
+    const last = autoAttendanceAttempts.get(key) || 0;
+    if (Date.now() - last < 30000) return;
+    autoAttendanceAttempts.set(key, Date.now());
+    autoAttendanceInFlight = true;
+
+    apiPost('/api/moodle/attendance/auto', { subject: pair.lesson })
+        .then(resp => {
+            const status = resp && resp.status;
+            if (status === 'marked' || status === 'already') {
+                autoAttendanceDone.add(key);
+                if (typeof showUpdateNotification === 'function') {
+                    const text = status === 'marked'
+                        ? `✅ Посещаемость проставлена: ${pair.lesson}`
+                        : `ℹ️ Посещаемость уже проставлена: ${pair.lesson}`;
+                    showUpdateNotification(text);
+                }
+            } else if (status === 'auth') {
+                _autoAttendanceDisable('⚠️ Сессия Moodle истекла — войдите в Pro-режим заново');
+            } else if (status === 'unavailable') {
+                if (!autoAttendanceNotified.has(key)) {
+                    autoAttendanceNotified.add(key);
+                    if (typeof showUpdateNotification === 'function') {
+                        showUpdateNotification('ℹ️ «Присутствовал» уже недоступен — окно отметки закрыто');
+                    }
+                }
+            }
+            // no_open / no_attendance / already — тихо ждём следующей попытки.
+        })
+        .catch(e => {
+            console.warn('auto attendance:', e);
+            if (e && e.status === 401) {
+                _autoAttendanceDisable('⚠️ Сессия Moodle истекла — войдите в Pro-режим заново');
+            } else if (e && e.status === 503) {
+                if (!autoAttendanceNotified.has(key)) {
+                    autoAttendanceNotified.add(key);
+                    if (typeof showUpdateNotification === 'function') {
+                        showUpdateNotification('⚠️ Нет связи с Moodle — автоотметка ждёт');
+                    }
+                }
+            }
+        })
+        .finally(() => {
+            autoAttendanceInFlight = false;
+        });
+}
+
+function toggleAutoAttendance(enabled) {
+    autoAttendanceEnabled = !!enabled;
+    if (autoAttendanceTimer) {
+        clearInterval(autoAttendanceTimer);
+        autoAttendanceTimer = null;
+    }
+    if (!autoAttendanceEnabled) return;
+    autoAttendanceAttempts.clear();
+    autoAttendanceNotified.clear();
+    autoAttendanceDone.clear();
+    if (typeof showUpdateNotification === 'function') {
+        showUpdateNotification('⏱ Автоотметка включена: отмечу «Присутствовал» в начале пары');
+    }
+    _autoAttendanceTick();
+    autoAttendanceTimer = setInterval(_autoAttendanceTick, 20000);
+}
+
+async function refreshMoodleCourse(courseId, btn) {
+    if (!courseId) return;
+    const oldHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+        btn.disabled = true;
+        btn.dataset.busy = '1';
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>';
+    }
+    try {
+        const siteOk = await checkScheduleSite(true);
+        if (siteOk === false) {
+            if (typeof showUpdateNotification === 'function') {
+                showUpdateNotification('❌ Сайт СевГУ недоступен — обновление предмета невозможно');
+            }
+            return;
+        }
+        if (siteOk === null) {
+            if (typeof showUpdateNotification === 'function') {
+                showUpdateNotification('⚠️ Не удалось проверить сайт СевГУ — проверьте соединение и повторите');
+            }
+            return;
+        }
+        const resp = await apiGet(`/api/moodle/stats?force=1&course_id=${encodeURIComponent(courseId)}`);
+        if (!resp || !Array.isArray(resp.data)) throw new Error('Некорректный ответ сервера');
+        if (resp.stale) {
+            if (typeof showUpdateNotification === 'function') {
+                showUpdateNotification('⚠️ Обновление уже выполняется — предмет не изменён');
+            }
+            return;
+        }
+        moodleStats = resp.data;
+        moodleStatsTimestamp = resp.timestamp || moodleStatsTimestamp;
+        renderMoodleStats();
+        renderProWidgets();
+        const ageSpan = document.getElementById('moodleDataAge');
+        if (ageSpan && typeof formatAge === 'function') {
+            ageSpan.textContent = formatAge(moodleStatsTimestamp) + (resp.partial ? ' · частично' : '');
+        }
+        if (typeof showUpdateNotification === 'function') showUpdateNotification('✅ Предмет обновлён');
+    } catch (e) {
+        if (typeof showUpdateNotification === 'function') {
+            showUpdateNotification('⚠️ Не удалось обновить предмет: ' + (e.message || 'ошибка'));
+        }
+    } finally {
+        if (btn) {
+            delete btn.dataset.busy;
+            btn.disabled = scheduleSiteChecked && scheduleSiteOnline === false;
+            btn.innerHTML = oldHtml;
+        }
     }
 }
 

@@ -22,8 +22,8 @@ function initSettings() {
     }
 
     applyTheme();
-    applyWidgetVisibility();
     if (typeof applyFriendsTeachersVisibility === 'function') applyFriendsTeachersVisibility();
+    applyWidgetVisibility();
     if (typeof initNotesWidget === 'function') initNotesWidget();
     if (typeof restoreNotesWidgetZone === 'function') restoreNotesWidgetZone();
     if (typeof initWidgetDragAndDrop === 'function') initWidgetDragAndDrop();
@@ -66,10 +66,8 @@ function setThemeFromSettings(id) {
     localStorage.setItem('theme', id);
 
     if (id === 'custom') {
-        const activeBtn = document.querySelector('.theme-btn.active');
-        if (activeBtn && activeBtn.dataset.presetName === undefined) {
-             localStorage.removeItem('activeCustomPresetName');
-        }
+        // Явный выбор «Активировать свою» снимает подсветку пресета.
+        localStorage.removeItem('activeCustomPresetName');
     }
 
     applyTheme();
@@ -130,6 +128,8 @@ function updateSettingsGroupValue() {
 function openSettingsModal() {
     document.getElementById('settingsToggleTeacher').checked  = showTeacher;
     document.getElementById('settingsToggleLocation').checked = showLocation;
+    document.getElementById('settingsToggleExpandPairs').checked = expandPairsMode;
+    document.getElementById('settingsToggleHideSunday').checked = hideSunday;
     document.getElementById('settingsToggleStatus').checked   = showStatus;
     document.getElementById('settingsToggleSleepMode').checked = showSleepMode;
 
@@ -155,6 +155,8 @@ function openSettingsModal() {
     if (roomToggle) roomToggle.checked = showWidgetRoom;
     const teachingLoadToggle = document.getElementById('settingsToggleWidgetTeachingLoad');
     if (teachingLoadToggle) teachingLoadToggle.checked = showWidgetTeachingLoad;
+    const roomOccupancyToggle = document.getElementById('settingsToggleWidgetRoomOccupancy');
+    if (roomOccupancyToggle) roomOccupancyToggle.checked = showWidgetRoomOccupancy;
 
     // Заметки 1..10 — компактный ряд кнопок
     renderNotesToggleRow();
@@ -163,6 +165,7 @@ function openSettingsModal() {
     document.getElementById('settingsToggleWidgetLabsPro').checked = showWidgetLabsPro;
     document.getElementById('settingsToggleWidgetMoodleAvg').checked = showWidgetMoodleAvg;
     document.getElementById('settingsToggleWidgetMoodleSubj').checked = showWidgetMoodleSubj;
+    document.getElementById('settingsToggleWidgetAttendance').checked = showWidgetAttendance;
 
     document.getElementById('settingsToggleSeparateFriendsTeachers').checked = separateFriendsTeachers;
     document.getElementById('settingsToggleFriendsSection').checked  = showFriendsSection;
@@ -221,10 +224,14 @@ function saveSettingsFromUI() {
     showTeacher  = document.getElementById('settingsToggleTeacher').checked;
     showLocation = document.getElementById('settingsToggleLocation').checked;
     showStatus   = document.getElementById('settingsToggleStatus').checked;
+    expandPairsMode = document.getElementById('settingsToggleExpandPairs').checked;
+    hideSunday = document.getElementById('settingsToggleHideSunday').checked;
 
     localStorage.setItem('showTeacher',  showTeacher);
     localStorage.setItem('showLocation', showLocation);
     localStorage.setItem('showStatus',   showStatus);
+    localStorage.setItem('expandPairsMode', expandPairsMode ? 'true' : 'false');
+    localStorage.setItem('hideSunday', hideSunday ? 'true' : 'false');
 
     const sharedPairSelect = document.getElementById('settingsSharedPairFormat');
     if (sharedPairSelect) {
@@ -263,6 +270,11 @@ function saveSettingsFromUI() {
         showWidgetTeachingLoad = teachingLoadSave.checked;
         localStorage.setItem('showWidgetTeachingLoad', showWidgetTeachingLoad ? 'true' : 'false');
     }
+    const roomOccupancySave = document.getElementById('settingsToggleWidgetRoomOccupancy');
+    if (roomOccupancySave) {
+        showWidgetRoomOccupancy = roomOccupancySave.checked;
+        localStorage.setItem('showWidgetRoomOccupancy', showWidgetRoomOccupancy ? 'true' : 'false');
+    }
 
     localStorage.setItem('showWidgetMiniCal', showWidgetMiniCal);
     localStorage.setItem('showWidgetGlobal',  showWidgetGlobal);
@@ -274,10 +286,12 @@ function saveSettingsFromUI() {
     showWidgetLabsPro    = document.getElementById('settingsToggleWidgetLabsPro').checked;
     showWidgetMoodleAvg  = document.getElementById('settingsToggleWidgetMoodleAvg').checked;
     showWidgetMoodleSubj = document.getElementById('settingsToggleWidgetMoodleSubj').checked;
+    showWidgetAttendance = document.getElementById('settingsToggleWidgetAttendance').checked;
 
     localStorage.setItem('showWidgetLabsPro', showWidgetLabsPro);
     localStorage.setItem('showWidgetMoodleAvg', showWidgetMoodleAvg);
     localStorage.setItem('showWidgetMoodleSubj', showWidgetMoodleSubj);
+    localStorage.setItem('showWidgetAttendance', showWidgetAttendance);
 
     separateFriendsTeachers = document.getElementById('settingsToggleSeparateFriendsTeachers').checked;
     showFriendsSection  = document.getElementById('settingsToggleFriendsSection').checked;
@@ -287,8 +301,8 @@ function saveSettingsFromUI() {
     localStorage.setItem('showFriendsSection',  showFriendsSection);
     localStorage.setItem('showTeachersSection', showTeachersSection);
 
-    applyWidgetVisibility();
     if (typeof applyFriendsTeachersVisibility === 'function') applyFriendsTeachersVisibility();
+    applyWidgetVisibility();
 
     if (typeof _syncFriendsTeachersZone === 'function') {
         try { _syncFriendsTeachersZone(); } catch (e) {}
@@ -627,7 +641,8 @@ function applyWidgetVisibility() {
         roomSection.style.display = (teacherMode && showWidgetRoom) ? '' : 'none';
         const teachersSection = document.getElementById('teachersSection');
         if (teachersSection && teacherMode) {
-            teachersSection.style.display = (showWidgetRoom && roomTab) ? 'none' : '';
+            const roomVisible = showWidgetRoom && roomTab;
+            teachersSection.style.display = (roomVisible || !showTeachersSection) ? 'none' : '';
         }
         if (typeof renderRoomsSection === 'function') {
             try { renderRoomsSection(); } catch (e) { console.error(e); }
@@ -641,6 +656,14 @@ function applyWidgetVisibility() {
         teachingLoadCard.style.display = visible ? '' : 'none';
         if (visible && typeof renderTeachingLoad === 'function') {
             try { renderTeachingLoad(); } catch (e) { console.error(e); }
+        }
+    }
+    const roomOccupancyCard = document.getElementById('widgetRoomOccupancyCard');
+    if (roomOccupancyCard) {
+        const visible = teacherMode && showWidgetRoomOccupancy;
+        roomOccupancyCard.style.display = visible ? '' : 'none';
+        if (visible && typeof refreshRoomOccupancy === 'function') {
+            try { refreshRoomOccupancy(false); } catch (e) { console.error(e); }
         }
     }
     const ww = document.getElementById('widgetWeatherCard');
@@ -658,6 +681,7 @@ function applyWidgetVisibility() {
     const wlp = document.getElementById('widgetLabsProCard');
     const wma = document.getElementById('widgetMoodleAvgGradeCard');
     const wms = document.getElementById('widgetMoodleSubjectGradesCard');
+    const wat = document.getElementById('widgetMoodleAttendanceCard');
 
     const proReady = window.isProActive && window.hasLoadedMoodleStats;
     const proSidebar = document.getElementById('moodleProSidebar');
@@ -671,6 +695,8 @@ function applyWidgetVisibility() {
         : (proReady && showWidgetMoodleAvg)) ? '' : 'none';
     if (wms) wms.style.display = (inProSidebar(wms) ? proReady
         : (proReady && showWidgetMoodleSubj)) ? '' : 'none';
+    if (wat) wat.style.display = (inProSidebar(wat) ? proReady
+        : (proReady && showWidgetAttendance)) ? '' : 'none';
 
     const proLockMsg = document.getElementById('proWidgetsLockedMsg');
     const proGrid = document.getElementById('proWidgetsGrid');
@@ -684,5 +710,6 @@ function applyWidgetVisibility() {
             proLockMsg.style.display = 'flex';
             proGrid.style.display = 'none';
         }
+        if (typeof syncProWidgetsLockUI === 'function') syncProWidgetsLockUI(proOn);
     }
 }

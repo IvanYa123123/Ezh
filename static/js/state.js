@@ -42,6 +42,8 @@ let customScheduleItems = [];
 
 let showTeacher  = localStorage.getItem('showTeacher')  !== 'false';
 let showLocation = localStorage.getItem('showLocation') !== 'false';
+let expandPairsMode = localStorage.getItem('expandPairsMode') === 'true';
+let hideSunday = localStorage.getItem('hideSunday') === 'true';
 
 let showStatus = localStorage.getItem('showStatus') !== 'false';
 let statusFormat = localStorage.getItem('statusFormat') || 'interval';
@@ -94,6 +96,7 @@ let showWidgetPacing  = localStorage.getItem('showWidgetPacing')  !== 'false';
 let showWidgetWeather = localStorage.getItem('showWidgetWeather') !== 'false';
 let showWidgetRoom = localStorage.getItem('showWidgetRoom') !== 'false';
 let showWidgetTeachingLoad = localStorage.getItem('showWidgetTeachingLoad') !== 'false';
+let showWidgetRoomOccupancy = localStorage.getItem('showWidgetRoomOccupancy') !== 'false';
 
 // Виджеты Заметок (1, 2, 3)
 let showWidgetNotes1 = localStorage.getItem('showWidgetNotes1') !== 'false';
@@ -145,6 +148,7 @@ function setNoteWidgetVisibility(idx, value) {
 let showWidgetLabsPro    = localStorage.getItem('showWidgetLabsPro')    !== 'false';
 let showWidgetMoodleAvg  = localStorage.getItem('showWidgetMoodleAvg')  !== 'false';
 let showWidgetMoodleSubj = localStorage.getItem('showWidgetMoodleSubj') !== 'false';
+let showWidgetAttendance = localStorage.getItem('showWidgetAttendance') !== 'false';
 
 let showFriendsSection  = localStorage.getItem('showFriendsSection')  !== 'false';
 let showTeachersSection = localStorage.getItem('showTeachersSection') !== 'false';
@@ -210,6 +214,7 @@ function hideWidget(widgetId, toggleId) {
     else if (toggleId === 'settingsToggleWidgetWeather') { showWidgetWeather = false; localStorage.setItem('showWidgetWeather', 'false'); }
     else if (toggleId === 'settingsToggleWidgetRoom') { showWidgetRoom = false; localStorage.setItem('showWidgetRoom', 'false'); }
     else if (toggleId === 'settingsToggleWidgetTeachingLoad') { showWidgetTeachingLoad = false; localStorage.setItem('showWidgetTeachingLoad', 'false'); }
+    else if (toggleId === 'settingsToggleWidgetRoomOccupancy') { showWidgetRoomOccupancy = false; localStorage.setItem('showWidgetRoomOccupancy', 'false'); }
     else if (toggleId && toggleId.startsWith('settingsToggleWidgetNotes')) {
         const n = parseInt(toggleId.replace('settingsToggleWidgetNotes', ''), 10);
         if (n >= 1 && n <= 10) setNoteWidgetVisibility(n, false);
@@ -217,6 +222,7 @@ function hideWidget(widgetId, toggleId) {
     else if (toggleId === 'settingsToggleWidgetLabsPro') { showWidgetLabsPro = false; localStorage.setItem('showWidgetLabsPro', 'false'); }
     else if (toggleId === 'settingsToggleWidgetMoodleAvg') { showWidgetMoodleAvg = false; localStorage.setItem('showWidgetMoodleAvg', 'false'); }
     else if (toggleId === 'settingsToggleWidgetMoodleSubj') { showWidgetMoodleSubj = false; localStorage.setItem('showWidgetMoodleSubj', 'false'); }
+    else if (toggleId === 'settingsToggleWidgetAttendance') { showWidgetAttendance = false; localStorage.setItem('showWidgetAttendance', 'false'); }
 
     const checkbox = document.getElementById(toggleId);
     if (checkbox) checkbox.checked = false;
@@ -796,17 +802,23 @@ function refreshMiniCalEvents() {
     _miniCalEventsTimer = setTimeout(_renderMiniCalEventsNow, 150);
 }
 
+function _miniCalTasksEnd(today, maxDays) {
+    const endD = new Date(today);
+    endD.setDate(endD.getDate() + maxDays - 1);
+    return getLocalDateStr(endD);
+}
+
 async function _renderMiniCalEventsNow() {
     const container = document.getElementById('miniCalEvents');
     if (!container) return;
+
+    const token = ++_miniCalEventsToken;
 
     const card = document.getElementById('widgetMiniCalCard');
     if (!card || !card.classList.contains('is-horizontal')) {
         container.innerHTML = '';
         return;
     }
-
-    const token = ++_miniCalEventsToken;
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -834,9 +846,7 @@ async function _renderMiniCalEventsNow() {
 
     let tasks = [];
     try {
-        const endD = new Date(today);
-        endD.setDate(endD.getDate() + MAX_DAYS);
-        const endStr = getLocalDateStr(endD);
+        const endStr = _miniCalTasksEnd(today, MAX_DAYS);
         const raw = await apiLoadTasks(todayStr, endStr);
         tasks = (Array.isArray(raw) ? raw : [])
             .filter(t => t.status !== 'completed')

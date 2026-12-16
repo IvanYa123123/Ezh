@@ -126,7 +126,10 @@ function renderFriendDropdown() {
     const parts = [];
     parts.push(`<li><a class="dropdown-item text-danger fw-bold" href="#" onclick="hideAllFriends(event)">🚫 Скрыть всех</a></li><li><hr class="dropdown-divider m-0"></li>`);
 
-    let groupsMap = { "": [] };
+    // null-prototype: имя папки вроде "__proto__" не должно попадать
+    // в Object.prototype и ломать группировку.
+    let groupsMap = Object.create(null);
+    groupsMap[""] = [];
     customCategories.forEach(c => { if (c) groupsMap[c] = []; });
 
     friendsList.forEach(f => {
@@ -922,6 +925,7 @@ function renderFriendsCalendar(dir = null) {
                         <div class="schedule-item shadow-sm" style="border-left: 3px solid var(--border-color);">
                             <div class="schedule-item-top">
                                 <span class="schedule-item-time">
+                                    ${fItem.n ? `<span class="pair-num-badge" title="Номер пары">${Number(fItem.n)}</span>` : ''}
                                     <strong class="text-primary">${fixTime(fItem.time_range)}</strong>
                                 </span>
                             </div>

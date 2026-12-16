@@ -1,12 +1,12 @@
 ﻿# -*- coding: utf-8 -*-
-"""РЈСЃС‚Р°РЅРѕРІС‰РёРє EZHednevnik.
+"""Установщик EZHednevnik.
 
-РЎРѕР±РёСЂР°РµС‚СЃСЏ PyInstaller РІ РѕРґРёРЅ EzhSetup.exe. Р’РЅСѓС‚СЂРё вЂ” РіРѕС‚РѕРІРѕРµ РїСЂРёР»РѕР¶РµРЅРёРµ
-(payload/Ezh). РЈСЃС‚Р°РЅРѕРІРєР° per-user, Р±РµР· РїСЂР°РІ Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР°. РџРѕ СѓРјРѕР»С‡Р°РЅРёСЋ
-РїСЂРёР»РѕР¶РµРЅРёРµ СЃС‚Р°РІРёС‚СЃСЏ РІ РїРѕРґРїР°РїРєСѓ Ezh СЂСЏРґРѕРј СЃ СѓСЃС‚Р°РЅРѕРІС‰РёРєРѕРј; РІСЃРµ РёР·РјРµРЅСЏРµРјС‹Рµ
-РґР°РЅРЅС‹Рµ РїСЂРёР»РѕР¶РµРЅРёСЏ С…СЂР°РЅСЏС‚СЃСЏ РІ РїРѕРґРїР°РїРєРµ data.
+Собирается PyInstaller в один EzhSetup.exe. Внутри — готовое приложение
+(payload/Ezh). Установка per-user, без прав администратора. По умолчанию
+приложение ставится в подпапку Ezh рядом с установщиком; все изменяемые
+данные приложения хранятся в подпапке data.
 
-РўРёС…РёР№ СЂРµР¶РёРј РґР»СЏ РїСЂРѕРІРµСЂРєРё:
+Тихий режим для проверки:
     EzhSetup.exe --silent --dir C:\\path --no-shortcut --no-launch
 """
 import argparse
@@ -33,7 +33,7 @@ if FROZEN:
     SETUP_DIR = os.path.dirname(sys.executable)
 else:
     RES_DIR = os.path.dirname(os.path.abspath(__file__))
-    RES_DIR = os.path.dirname(RES_DIR)  # РєРѕСЂРµРЅСЊ РїСЂРѕРµРєС‚Р°
+    RES_DIR = os.path.dirname(RES_DIR)  # корень проекта
     SETUP_DIR = RES_DIR
 
 PAYLOAD_DIR = os.path.join(RES_DIR, "payload", "Ezh")
@@ -44,7 +44,7 @@ LAST_SHORTCUT_ERROR = ""
 
 
 def _log_shortcut(message):
-    """Р”РёР°РіРЅРѕСЃС‚РёРєР° СЏСЂР»С‹РєР° СЂСЏРґРѕРј СЃ СѓСЃС‚Р°РЅРѕРІС‰РёРєРѕРј Рё РІ TEMP."""
+    """Диагностика ярлыка рядом с установщиком и в TEMP."""
     global LAST_SHORTCUT_ERROR
     LAST_SHORTCUT_ERROR = message
     stamp = time.strftime("%Y-%m-%d %H:%M:%S ")
@@ -91,14 +91,14 @@ def _dir_writable(path):
 
 
 def default_install_dir():
-    """РџР°РїРєР° Ezh СЂСЏРґРѕРј СЃ СѓСЃС‚Р°РЅРѕРІС‰РёРєРѕРј, РµСЃР»Рё С‚СѓРґР° РјРѕР¶РЅРѕ РїРёСЃР°С‚СЊ."""
+    """Папка Ezh рядом с установщиком, если туда можно писать."""
     if FROZEN and os.path.isdir(SETUP_DIR) and _dir_writable(SETUP_DIR):
         return os.path.join(SETUP_DIR, "Ezh")
     return _local_appdata_dir()
 
 
 def desktop_dir():
-    """Р Р°Р±РѕС‡РёР№ СЃС‚РѕР» СЃ СѓС‡С‘С‚РѕРј OneDrive-СЂРµРґРёСЂРµРєС‚Р°."""
+    """Рабочий стол с учётом OneDrive-редиректа."""
     try:
         key = winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
@@ -124,7 +124,7 @@ def _create_shortcut_com(exe_path, work_dir, link_path):
         import pythoncom
         from win32com.shell import shell
     except Exception as e:
-        _log_shortcut(f"COM РЅРµРґРѕСЃС‚СѓРїРµРЅ: {e}")
+        _log_shortcut(f"COM недоступен: {e}")
         return False
     pythoncom.CoInitialize()
     try:
@@ -134,14 +134,14 @@ def _create_shortcut_com(exe_path, work_dir, link_path):
         )
         link.SetPath(exe_path)
         link.SetWorkingDirectory(work_dir)
-        link.SetDescription("EZHednevnik вЂ” РґРЅРµРІРЅРёРє СЃС‚СѓРґРµРЅС‚Р° РЎРµРІР“РЈ")
+        link.SetDescription("EZHednevnik — дневник студента СевГУ")
         link.SetIconLocation(exe_path, 0)
         link.QueryInterface(pythoncom.IID_IPersistFile).Save(link_path, 0)
         ok = os.path.exists(link_path) and os.path.getsize(link_path) > 0
-        _log_shortcut(f"COM: {'OK' if ok else 'С„Р°Р№Р» РЅРµ СЃРѕР·РґР°РЅ'} -> {link_path}")
+        _log_shortcut(f"COM: {'OK' if ok else 'файл не создан'} -> {link_path}")
         return ok
     except Exception as e:
-        _log_shortcut(f"COM РѕС€РёР±РєР°: {e}")
+        _log_shortcut(f"COM ошибка: {e}")
         return False
     finally:
         try:
@@ -173,7 +173,7 @@ def create_shortcut(exe_path, work_dir, link_path=None):
         f'$s.TargetPath = {_ps_quote(exe_path)}; '
         f'$s.WorkingDirectory = {_ps_quote(work_dir)}; '
         f'$s.IconLocation = {_ps_quote(exe_path + ",0")}; '
-        f'$s.Description = {_ps_quote("EZHednevnik вЂ” РґРЅРµРІРЅРёРє СЃС‚СѓРґРµРЅС‚Р° РЎРµРІР“РЈ")}; '
+        f'$s.Description = {_ps_quote("EZHednevnik — дневник студента СевГУ")}; '
         '$s.Save(); '
     )
     try:
@@ -189,7 +189,7 @@ def create_shortcut(exe_path, work_dir, link_path=None):
         err = (r.stderr or b"").decode("cp866", "replace")[:400]
         _log_shortcut(f"PowerShell rc={r.returncode}: {err}")
     except Exception as e:
-        _log_shortcut(f"PowerShell РѕС€РёР±РєР°: {e}")
+        _log_shortcut(f"PowerShell ошибка: {e}")
 
     vbs_path = os.path.join(os.environ.get("TEMP", SETUP_DIR), "ezh_shortcut.vbs")
     vbs = (
@@ -214,7 +214,7 @@ def create_shortcut(exe_path, work_dir, link_path=None):
         _log_shortcut(f"VBScript: {'OK' if ok else 'rc=' + str(r.returncode)}")
         return ok
     except Exception as e:
-        _log_shortcut(f"VBScript РѕС€РёР±РєР°: {e}")
+        _log_shortcut(f"VBScript ошибка: {e}")
         return False
     finally:
         try:
@@ -285,26 +285,26 @@ def _payload_stats(src):
     return total_files, total_bytes
 
 
-DATA_README = """РџР°РїРєР° РґР°РЅРЅС‹С… EZHednevnik.
+DATA_README = """Папка данных EZHednevnik.
 
-Р—РґРµСЃСЊ С…СЂР°РЅСЏС‚СЃСЏ:
-  planner.db              вЂ” Р±Р°Р·Р° РґР°РЅРЅС‹С… РїСЂРёР»РѕР¶РµРЅРёСЏ (Р·Р°РјРµС‚РєРё, Р›Р , РґСЂСѓР·СЊСЏ)
-  custom_groups.json      вЂ” РїРѕР»СЊР·РѕРІР°С‚РµР»СЊСЃРєРёРµ РіСЂСѓРїРїС‹
-  teachers.json           вЂ” РєСЌС€ СЃРїРёСЃРєР° РїСЂРµРїРѕРґР°РІР°С‚РµР»РµР№
-  schedules\\              вЂ” РєСЌС€ СЂР°СЃРїРёСЃР°РЅРёСЏ РіСЂСѓРїРї
-  teacher_schedules\\      вЂ” РєСЌС€ СЂР°СЃРїРёСЃР°РЅРёСЏ РїСЂРµРїРѕРґР°РІР°С‚РµР»РµР№
-  moodle_cookies.json     вЂ” СЃРѕС…СЂР°РЅС‘РЅРЅР°СЏ СЃРµСЃСЃРёСЏ Moodle
-  moodle_stats_cache.json вЂ” РєСЌС€ РѕС†РµРЅРѕРє Moodle
-  moodle_errors.log       вЂ” Р¶СѓСЂРЅР°Р» РѕС€РёР±РѕРє Moodle
-  .sync_times.json        вЂ” РІСЂРµРјСЏ РїРѕСЃР»РµРґРЅРµР№ СЃРёРЅС…СЂРѕРЅРёР·Р°С†РёРё
+Здесь хранятся:
+  planner.db              — база данных приложения (заметки, ЛР, друзья)
+  custom_groups.json      — пользовательские группы
+  teachers.json           — кэш списка преподавателей
+  schedules\\              — кэш расписания групп
+  teacher_schedules\\      — кэш расписания преподавателей
+  moodle_cookies.json     — сохранённая сессия Moodle
+  moodle_stats_cache.json — кэш оценок Moodle
+  moodle_errors.log       — журнал ошибок Moodle
+  .sync_times.json        — время последней синхронизации
 
-РџСЂРё РѕР±РЅРѕРІР»РµРЅРёРё РїСЂРёР»РѕР¶РµРЅРёСЏ СЌС‚Р° РїР°РїРєР° СЃРѕС…СЂР°РЅСЏРµС‚СЃСЏ.
+При обновлении приложения эта папка сохраняется.
 """
 
 
 def install(target, want_shortcut, want_launch, progress=None, log=None,
             shortcut_dir=None):
-    """РљРѕРїРёСЂСѓРµС‚ РїСЂРёР»РѕР¶РµРЅРёРµ. progress(percent, text), log(text)."""
+    """Копирует приложение. progress(percent, text), log(text)."""
     def emit(pct, text):
         if progress:
             progress(pct, text)
@@ -315,30 +315,30 @@ def install(target, want_shortcut, want_launch, progress=None, log=None,
 
     target = os.path.abspath(target)
     if not os.path.isdir(PAYLOAD_DIR):
-        raise RuntimeError("РќРµ РЅР°Р№РґРµРЅС‹ С„Р°Р№Р»С‹ РїСЂРёР»РѕР¶РµРЅРёСЏ РґР»СЏ СѓСЃС‚Р°РЅРѕРІРєРё.")
+        raise RuntimeError("Не найдены файлы приложения для установки.")
     payload_exe = os.path.join(PAYLOAD_DIR, "Ezh.exe")
     if not os.path.exists(payload_exe):
-        raise RuntimeError("Р’ СѓСЃС‚Р°РЅРѕРІС‰РёРєРµ РѕС‚СЃСѓС‚СЃС‚РІСѓРµС‚ Ezh.exe.")
+        raise RuntimeError("В установщике отсутствует Ezh.exe.")
 
     if os.path.exists(target):
         if not os.path.isdir(target):
-            raise RuntimeError("Р’С‹Р±СЂР°РЅРЅС‹Р№ РїСѓС‚СЊ СѓРєР°Р·С‹РІР°РµС‚ РЅР° С„Р°Р№Р», Р° РЅРµ РЅР° РїР°РїРєСѓ.")
+            raise RuntimeError("Выбранный путь указывает на файл, а не на папку.")
         if not os.access(target, os.W_OK):
             raise RuntimeError(
-                "РќРµС‚ РїСЂР°РІ РЅР° Р·Р°РїРёСЃСЊ РІ РІС‹Р±СЂР°РЅРЅСѓСЋ РїР°РїРєСѓ.\n"
-                "Р’С‹Р±РµСЂРёС‚Рµ РїР°РїРєСѓ РІ РїСЂРѕС„РёР»Рµ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ, РЅР°РїСЂРёРјРµСЂ "
+                "Нет прав на запись в выбранную папку.\n"
+                "Выберите папку в профиле пользователя, например "
                 + _local_appdata_dir()
             )
 
     os.makedirs(target, exist_ok=True)
 
     total_files, total_bytes = _payload_stats(PAYLOAD_DIR)
-    say(f"РЈСЃС‚Р°РЅРѕРІРєР° РІ {target}")
-    say(f"Р¤Р°Р№Р»РѕРІ: {total_files}, РѕР±СЉС‘Рј: {total_bytes / 1048576:.1f} РњР‘")
+    say(f"Установка в {target}")
+    say(f"Файлов: {total_files}, объём: {total_bytes / 1048576:.1f} МБ")
 
     internal = os.path.join(target, "_internal")
     if os.path.isdir(internal):
-        emit(2, "РЈРґР°Р»РµРЅРёРµ РїСЂРµРґС‹РґСѓС‰РµР№ РІРµСЂСЃРёРёвЂ¦")
+        emit(2, "Удаление предыдущей версии…")
         shutil.rmtree(internal, ignore_errors=True)
 
     done_bytes = 0
@@ -354,11 +354,11 @@ def install(target, want_shortcut, want_launch, progress=None, log=None,
                 shutil.copy2(src, dst)
                 done_bytes += os.path.getsize(src)
             except OSError as e:
-                raise RuntimeError(f"РќРµ СѓРґР°Р»РѕСЃСЊ СЃРєРѕРїРёСЂРѕРІР°С‚СЊ {name}: {e}")
+                raise RuntimeError(f"Не удалось скопировать {name}: {e}")
             copied += 1
             if copied % 25 == 0 or copied == total_files:
                 pct = 3 + int(72 * done_bytes / max(1, total_bytes))
-                emit(pct, f"РљРѕРїРёСЂРѕРІР°РЅРёРµ С„Р°Р№Р»РѕРІвЂ¦ {copied}/{total_files}")
+                emit(pct, f"Копирование файлов… {copied}/{total_files}")
 
     data_dir = os.path.join(target, "data")
     os.makedirs(data_dir, exist_ok=True)
@@ -371,33 +371,33 @@ def install(target, want_shortcut, want_launch, progress=None, log=None,
             pass
 
     exe_path = os.path.join(target, "Ezh.exe")
-    emit(80, "РЎРѕР·РґР°РЅРёРµ Р·Р°РїРёСЃРё РѕР± СѓРґР°Р»РµРЅРёРёвЂ¦")
+    emit(80, "Создание записи об удалении…")
     registry_ok = _write_uninstaller(target, exe_path, total_bytes / 1024)
     if not registry_ok:
-        say("Р—Р°РїРёСЃСЊ РІ В«РЈСЃС‚Р°РЅРѕРІРєР° Рё СѓРґР°Р»РµРЅРёРµ РїСЂРѕРіСЂР°РјРјВ» СЃРѕР·РґР°С‚СЊ РЅРµ СѓРґР°Р»РѕСЃСЊ; "
-            "СѓРґР°Р»РёС‚СЊ РїСЂРёР»РѕР¶РµРЅРёРµ РјРѕР¶РЅРѕ С„Р°Р№Р»РѕРј uninstall.bat РІ РїР°РїРєРµ СѓСЃС‚Р°РЅРѕРІРєРё.")
+        say("Запись в «Установка и удаление программ» создать не удалось; "
+            "удалить приложение можно файлом uninstall.bat в папке установки.")
 
     shortcut_ok = None
     if want_shortcut:
-        emit(88, "РЎРѕР·РґР°РЅРёРµ СЏСЂР»С‹РєР° РЅР° СЂР°Р±РѕС‡РµРј СЃС‚РѕР»РµвЂ¦")
+        emit(88, "Создание ярлыка на рабочем столе…")
         link_path = None
         if shortcut_dir:
             link_path = os.path.join(shortcut_dir, SHORTCUT_NAME)
         shortcut_ok = create_shortcut(exe_path, target, link_path)
-        say("РЇСЂР»С‹Рє СЃРѕР·РґР°РЅ." if shortcut_ok else
-            "РЇСЂР»С‹Рє СЃРѕР·РґР°С‚СЊ РЅРµ СѓРґР°Р»РѕСЃСЊ: " + (LAST_SHORTCUT_ERROR or "РЅРµРёР·РІРµСЃС‚РЅР°СЏ РѕС€РёР±РєР°"))
+        say("Ярлык создан." if shortcut_ok else
+            "Ярлык создать не удалось: " + (LAST_SHORTCUT_ERROR or "неизвестная ошибка"))
 
-    emit(96, "Р—Р°РІРµСЂС€РµРЅРёРµвЂ¦")
+    emit(96, "Завершение…")
     time.sleep(0.2)
 
     if want_launch:
-        emit(99, "Р—Р°РїСѓСЃРє РїСЂРёР»РѕР¶РµРЅРёСЏвЂ¦")
+        emit(99, "Запуск приложения…")
         try:
             subprocess.Popen([exe_path], cwd=target, close_fds=True)
         except Exception as e:
-            say(f"РќРµ СѓРґР°Р»РѕСЃСЊ Р·Р°РїСѓСЃС‚РёС‚СЊ РїСЂРёР»РѕР¶РµРЅРёРµ: {e}")
+            say(f"Не удалось запустить приложение: {e}")
 
-    emit(100, "Р“РѕС‚РѕРІРѕ")
+    emit(100, "Готово")
     return shortcut_ok
 
 
@@ -473,7 +473,7 @@ class RoundButton:
 
 
 def _gradient(canvas, width, height, top, bottom):
-    """Р’РµСЂС‚РёРєР°Р»СЊРЅС‹Р№ РіСЂР°РґРёРµРЅС‚ РІ С€Р°РїРєРµ."""
+    """Вертикальный градиент в шапке."""
     def hex_rgb(c):
         return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
     r1, g1, b1 = hex_rgb(top)
@@ -499,7 +499,7 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
         want_launch = preselect_launch
 
     root = tk.Tk()
-    root.title(f"РЈСЃС‚Р°РЅРѕРІРєР° {APP_TITLE}")
+    root.title(f"Установка {APP_TITLE}")
     root.geometry("660x640")
     root.resizable(False, False)
     root.configure(bg=BG)
@@ -517,12 +517,12 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
                        fill="#4f46e5", anchor="c")
     header.create_text(98, 40, text="EZHednevnik", font=("Segoe UI", 21, "bold"),
                        fill="white", anchor="w")
-    header.create_text(99, 72, text="РґРЅРµРІРЅРёРє СЃС‚СѓРґРµРЅС‚Р° РЎРµРІР“РЈ", font=("Segoe UI", 10),
+    header.create_text(99, 72, text="дневник студента СевГУ", font=("Segoe UI", 10),
                        fill="#e0e7ff", anchor="w")
-    header.create_text(99, 94, text="РЈСЃС‚Р°РЅРѕРІРєР° РїСЂРёР»РѕР¶РµРЅРёСЏ", font=("Segoe UI", 9),
+    header.create_text(99, 94, text="Установка приложения", font=("Segoe UI", 9),
                        fill="#c7d2fe", anchor="w")
     header.create_text(
-        620, 30, text="РІРµСЂСЃРёСЏ " + payload_version(),
+        620, 30, text="версия " + payload_version(),
         font=("Segoe UI", 9), fill="#e0e7ff", anchor="e")
 
     footer = tk.Frame(root, bg=BG)
@@ -531,7 +531,7 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
     body = tk.Frame(root, bg=BG)
     body.pack(fill="both", expand=True, padx=28, pady=(16, 0))
 
-    tk.Label(body, text="РљСѓРґР° СѓСЃС‚Р°РЅРѕРІРёС‚СЊ", font=("Segoe UI", 10, "bold"),
+    tk.Label(body, text="Куда установить", font=("Segoe UI", 10, "bold"),
              bg=BG, fg=TEXT).pack(anchor="w")
 
     path_row = tk.Frame(body, bg=BG)
@@ -547,7 +547,7 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
 
     def browse():
         chosen = filedialog.askdirectory(
-            title="РљСѓРґР° СѓСЃС‚Р°РЅРѕРІРёС‚СЊ Ezh",
+            title="Куда установить Ezh",
             initialdir=os.path.dirname(path_var.get()) or SETUP_DIR,
         )
         if chosen:
@@ -555,28 +555,28 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
                 chosen if os.path.basename(chosen).lower() == "ezh"
                 else os.path.join(chosen, "Ezh"))
 
-    browse_btn = tk.Button(path_row, text="РћР±Р·РѕСЂвЂ¦", command=browse,
+    browse_btn = tk.Button(path_row, text="Обзор…", command=browse,
                            font=("Segoe UI", 9), bg=CARD, fg=TEXT,
                            activebackground="#f3f4f6", relief="flat",
                            bd=0, padx=14, pady=9, cursor="hand2",
                            highlightthickness=1, highlightbackground=BORDER)
     browse_btn.pack(side="left", padx=(8, 0))
 
-    tk.Label(body, text="РЈСЃС‚Р°РЅРѕРІС‰РёРє СЃРѕР·РґР°СЃС‚ РїР°РїРєСѓ Ezh Рё РїРѕРґРїР°РїРєСѓ data "
-                        "РґР»СЏ СЂР°СЃРїРёСЃР°РЅРёР№, Р·Р°РјРµС‚РѕРє Рё РєСЌС€Р°.",
+    tk.Label(body, text="Установщик создаст папку Ezh и подпапку data "
+                        "для расписаний, заметок и кэша.",
              font=("Segoe UI", 8), bg=BG, fg=MUTED,
              justify="left").pack(anchor="w", pady=(0, 14))
 
     card = tk.Frame(body, bg=ACCENT_SOFT, highlightbackground="#dbe3ff",
                     highlightthickness=1)
     card.pack(fill="x")
-    tk.Label(card, text="Р§С‚Рѕ Р±СѓРґРµС‚ СѓСЃС‚Р°РЅРѕРІР»РµРЅРѕ", font=("Segoe UI", 9, "bold"),
+    tk.Label(card, text="Что будет установлено", font=("Segoe UI", 9, "bold"),
              bg=ACCENT_SOFT, fg=ACCENT).pack(anchor="w", padx=14, pady=(10, 2))
     files_count, total_bytes = _payload_stats(PAYLOAD_DIR)
     tk.Label(card,
-             text=f"РџСЂРёР»РѕР¶РµРЅРёРµ Ezh.exe  вЂў  {total_bytes / 1048576:.0f} РњР‘  вЂў  "
-                  f"{files_count} С„Р°Р№Р»РѕРІ\n"
-                  "РЇСЂР»С‹Рє Р·Р°РїСѓСЃРєР° вЂ” РїРѕ Р¶РµР»Р°РЅРёСЋ. РџСЂР°РІР° Р°РґРјРёРЅРёСЃС‚СЂР°С‚РѕСЂР° РЅРµ РЅСѓР¶РЅС‹.",
+             text=f"Приложение Ezh.exe  •  {total_bytes / 1048576:.0f} МБ  •  "
+                  f"{files_count} файлов\n"
+                  "Ярлык запуска — по желанию. Права администратора не нужны.",
              font=("Segoe UI", 8), bg=ACCENT_SOFT, fg="#374151",
              justify="left").pack(anchor="w", padx=14, pady=(0, 10))
 
@@ -585,8 +585,8 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
     sc_var = tk.BooleanVar(value=want_shortcut)
     ln_var = tk.BooleanVar(value=want_launch)
     for text, var in (
-        ("РЎРѕР·РґР°С‚СЊ СЏСЂР»С‹Рє РЅР° СЂР°Р±РѕС‡РµРј СЃС‚РѕР»Рµ", sc_var),
-        ("Р—Р°РїСѓСЃС‚РёС‚СЊ РїСЂРёР»РѕР¶РµРЅРёРµ РїРѕСЃР»Рµ СѓСЃС‚Р°РЅРѕРІРєРё", ln_var),
+        ("Создать ярлык на рабочем столе", sc_var),
+        ("Запустить приложение после установки", ln_var),
     ):
         cb = tk.Checkbutton(opts, text=text, variable=var, bg=BG,
                             activebackground=BG, fg=TEXT, font=("Segoe UI", 9),
@@ -597,7 +597,7 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
     progress_canvas = tk.Canvas(body, width=604, height=10, bg=BG,
                                 highlightthickness=0)
     progress_canvas.pack(fill="x", pady=(18, 6))
-    status_var = tk.StringVar(value="Р“РѕС‚РѕРІРѕ Рє СѓСЃС‚Р°РЅРѕРІРєРµ")
+    status_var = tk.StringVar(value="Готово к установке")
     status_lbl = tk.Label(body, textvariable=status_var, font=("Segoe UI", 8),
                           bg=BG, fg=MUTED, anchor="w")
     status_lbl.pack(fill="x")
@@ -618,11 +618,11 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
     state = {"busy": False, "ok": False}
     q = queue.Queue()
 
-    install_btn = RoundButton(buttons, "РЈСЃС‚Р°РЅРѕРІРёС‚СЊ", None, width=190, height=46,
+    install_btn = RoundButton(buttons, "Установить", None, width=190, height=46,
                               font=("Segoe UI", 11, "bold"))
     install_btn.canvas.pack(side="right")
 
-    cancel_btn = RoundButton(buttons, "РћС‚РјРµРЅР°", root.destroy, bg="#e5e7eb",
+    cancel_btn = RoundButton(buttons, "Отмена", root.destroy, bg="#e5e7eb",
                              fg=TEXT, hover="#d1d5db", width=120, height=46,
                              font=("Segoe UI", 10))
     cancel_btn.canvas.pack(side="right", padx=(0, 10))
@@ -654,28 +654,28 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
                     state["busy"] = False
                     state["ok"] = True
                     draw_progress(100)
-                    status_var.set("РЈСЃС‚Р°РЅРѕРІРєР° Р·Р°РІРµСЂС€РµРЅР°.")
+                    status_var.set("Установка завершена.")
                     status_lbl.configure(fg=SUCCESS)
-                    install_btn.set_text("Р—Р°РєСЂС‹С‚СЊ")
+                    install_btn.set_text("Закрыть")
                     install_btn.command = root.destroy
                     install_btn.set_state(True)
                     cancel_btn.set_state(False)
-                    msg = f"{APP_TITLE} СѓСЃС‚Р°РЅРѕРІР»РµРЅ РІ:\n{path_var.get()}"
-                    msg += "\n\nР”Р°РЅРЅС‹Рµ РїСЂРёР»РѕР¶РµРЅРёСЏ: РїРѕРґРїР°РїРєР° data."
+                    msg = f"{APP_TITLE} установлен в:\n{path_var.get()}"
+                    msg += "\n\nДанные приложения: подпапка data."
                     if text is False:
-                        msg += ("\n\nРЇСЂР»С‹Рє РЅР° СЂР°Р±РѕС‡РµРј СЃС‚РѕР»Рµ СЃРѕР·РґР°С‚СЊ РЅРµ СѓРґР°Р»РѕСЃСЊ."
-                                "\nРџРѕРґСЂРѕР±РЅРѕСЃС‚Рё: EzhSetup_shortcut.log")
+                        msg += ("\n\nЯрлык на рабочем столе создать не удалось."
+                                "\nПодробности: EzhSetup_shortcut.log")
                     if ln_var.get():
-                        msg += "\n\nРџСЂРёР»РѕР¶РµРЅРёРµ Р·Р°РїСѓСЃРєР°РµС‚СЃСЏвЂ¦"
-                    messagebox.showinfo("РЈСЃС‚Р°РЅРѕРІРєР° Р·Р°РІРµСЂС€РµРЅР°", msg, parent=root)
+                        msg += "\n\nПриложение запускается…"
+                    messagebox.showinfo("Установка завершена", msg, parent=root)
                     return
                 elif kind == "error":
                     state["busy"] = False
                     install_btn.set_state(True)
                     cancel_btn.set_state(True)
-                    status_var.set("РЈСЃС‚Р°РЅРѕРІРєР° РЅРµ РІС‹РїРѕР»РЅРµРЅР°.")
+                    status_var.set("Установка не выполнена.")
                     status_lbl.configure(fg="#dc2626")
-                    messagebox.showerror("РћС€РёР±РєР° СѓСЃС‚Р°РЅРѕРІРєРё", text, parent=root)
+                    messagebox.showerror("Ошибка установки", text, parent=root)
                     return
         except queue.Empty:
             pass
@@ -687,13 +687,13 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
             return
         target = path_var.get().strip().strip('"')
         if not target:
-            messagebox.showwarning("РџР°РїРєР° СѓСЃС‚Р°РЅРѕРІРєРё", "РЈРєР°Р¶РёС‚Рµ РїР°РїРєСѓ СѓСЃС‚Р°РЅРѕРІРєРё.",
+            messagebox.showwarning("Папка установки", "Укажите папку установки.",
                                    parent=root)
             return
         if os.path.exists(os.path.join(target, "Ezh.exe")) and not messagebox.askyesno(
-            "РћР±РЅРѕРІР»РµРЅРёРµ",
-            "Р’ СЌС‚РѕР№ РїР°РїРєРµ СѓР¶Рµ СѓСЃС‚Р°РЅРѕРІР»РµРЅ EZHednevnik.\n\n"
-            "РћР±РЅРѕРІРёС‚СЊ РїСЂРѕРіСЂР°РјРјСѓ? Р›РёС‡РЅС‹Рµ РґР°РЅРЅС‹Рµ РІ РїР°РїРєРµ data СЃРѕС…СЂР°РЅСЏС‚СЃСЏ.",
+            "Обновление",
+            "В этой папке уже установлен EZHednevnik.\n\n"
+            "Обновить программу? Личные данные в папке data сохранятся.",
             parent=root,
         ):
             return
@@ -702,7 +702,7 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
         cancel_btn.set_state(False)
         draw_progress(0)
         status_lbl.configure(fg=MUTED)
-        status_var.set("РџРѕРґРіРѕС‚РѕРІРєР°вЂ¦")
+        status_var.set("Подготовка…")
         threading.Thread(
             target=worker, args=(target, sc_var.get(), ln_var.get()), daemon=True
         ).start()
@@ -730,8 +730,8 @@ def run_gui(default_dir, want_shortcut=True, want_launch=True, preselect_shortcu
 
 def main():
     ap = argparse.ArgumentParser(add_help=True)
-    ap.add_argument("--silent", action="store_true", help="Р±РµР· РёРЅС‚РµСЂС„РµР№СЃР°")
-    ap.add_argument("--dir", default=None, help="РїР°РїРєР° СѓСЃС‚Р°РЅРѕРІРєРё")
+    ap.add_argument("--silent", action="store_true", help="без интерфейса")
+    ap.add_argument("--dir", default=None, help="папка установки")
     ap.add_argument("--shortcut", dest="shortcut", action="store_true", default=None)
     ap.add_argument("--no-shortcut", dest="shortcut", action="store_false")
     ap.add_argument("--launch", dest="launch", action="store_true", default=None)
@@ -751,7 +751,7 @@ def main():
                 log=lambda t: print(t, flush=True),
                 shortcut_dir=args.shortcut_dir,
             )
-            print("OK" if ok is not False else "OK (Р±РµР· СЏСЂР»С‹РєР°)", flush=True)
+            print("OK" if ok is not False else "OK (без ярлыка)", flush=True)
             return 0
         except Exception as e:
             traceback.print_exc()
@@ -769,5 +769,5 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
+
+

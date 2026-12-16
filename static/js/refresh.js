@@ -47,11 +47,9 @@ async function manualRefreshTeacher() {
         setLoaderText('🌐 Проверяем сайт расписания...');
         let health = null;
         try { health = await apiScheduleHealth(); } catch (e) { health = null; }
-        if (!health || !health.ok) {
-            // Health-проверка может ошибаться (DDoS-Guard отдаёт 502
-            // браузеру иначе, чем API). Не блокируем обновление —
-            // настоящую ошибку покажет сама синхронизация.
-            showUpdateNotification('⚠️ Сайт расписания не ответил на проверку — пробуем синхронизацию напрямую…');
+        // См. комментарий в manualRefresh: health не блокирует обновление.
+        if (health && health.ok === false) {
+            console.warn('[refresh] health says site is down, trying sync anyway');
         }
 
         const raw = await apiGet('/api/teacher_schedule?slug='
@@ -112,10 +110,10 @@ async function manualRefresh() {
         setLoaderText('🌐 Проверяем сайт расписания...');
         let health = null;
         try { health = await apiScheduleHealth(group); } catch (e) { health = null; }
-        if (!health || !health.ok) {
-            // Не блокируем: проверка может дать ложный минус, а реальный
-            // sync ниже всё равно вернёт понятную ошибку при недоступности.
-            showUpdateNotification('⚠️ Сайт расписания не ответил на проверку — пробуем синхронизацию напрямую…');
+        // health — только подсказка. Даже если health-эндпоинт не ответил
+        // или соврал, пробуем sync: иначе обновление блокируется зря.
+        if (health && health.ok === false) {
+            console.warn('[refresh] health says site is down, trying sync anyway');
         }
 
         // --- 1. Форсим sync с сервера ---
@@ -145,16 +143,25 @@ async function manualRefresh() {
 
         // --- 2. Кастомное расписание + настройки предметов ---
         setLoaderText('📚 Подтягиваем события и настройки предметов...');
-        const [cs, subjects] = await Promise.all([
-            apiLoadCustomSchedule(group).catch(() => []),
-            apiLoadSubjects().catch(() => ({}))
+        const [csResult, subjectsResult] = await Promise.allSettled([
+            apiLoadCustomSchedule(group),
+            apiLoadSubjects()
         ]);
         if (!_stillSameSelection(group, subgroup)) {
             console.log('[refresh] selection changed before render — result discarded');
             return;
         }
-        customScheduleItems   = cs;
-        cachedSubjectSettings = subjects;
+        // Не затираем рабочие данные, если один из запросов упал.
+        if (csResult.status === 'fulfilled') {
+            customScheduleItems = csResult.value;
+        } else {
+            console.warn('[refresh] custom schedule load failed, keeping current', csResult.reason);
+        }
+        if (subjectsResult.status === 'fulfilled') {
+            cachedSubjectSettings = subjectsResult.value;
+        } else {
+            console.warn('[refresh] subjects load failed, keeping current', subjectsResult.reason);
+        }
 
         // --- 3. Лабы + даты заметок ---
         setLoaderText('📊 Пересчитываем статистику...');

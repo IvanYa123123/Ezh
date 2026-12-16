@@ -8,7 +8,10 @@ async function updateLabsCache() {
     const group = document.getElementById("groupSelect").value.trim();
     if (!group) return;
     try { cachedLabs = await apiLoadLabs(group); }
-    catch (e) { cachedLabs = {}; }
+    catch (e) {
+        // Сетевой сбой не должен обнулять уже показанный прогресс.
+        console.error('[widgets] labs load failed', e);
+    }
 }
 
 // ============================================================
